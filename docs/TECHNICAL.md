@@ -1,0 +1,152 @@
+# Snappy PDF Viewer — Technical Reference
+
+The deep dive behind [Snappy PDF Viewer](../README.md): how it stays fast, full feature details, the complete shortcut list, and the project layout.
+
+## Table of Contents
+
+- [How It Stays Snappy](#how-it-stays-snappy)
+- [Find & Semantic Search](#find--semantic-search)
+- [Chat with Document](#chat-with-document)
+- [Keyboard Shortcuts](#keyboard-shortcuts)
+- [State & Storage](#state--storage)
+- [Requirements & Build](#requirements--build)
+- [Project Structure](#project-structure)
+- [Contributing](#contributing)
+- [Dependencies & Credits](#dependencies--credits)
+
+## How It Stays Snappy
+
+- **Single-node virtualized viewport (`PdfCanvasControl`)** — draws only the pages intersecting the viewport inside `OnRender()` using `O(log N)` binary search over cumulative page offsets. No massive DOM or WPF `ItemsControl` visual tree.
+- **Zero-copy raw BGRA rendering (`PdfDocumentEngine`)** — calls PDFium via `Docnet.Core` and feeds raw `BGRA32` pixels directly into frozen `BitmapSource` instances (no PNG/JPEG encode/decode overhead, safe cross-thread transfer).
+- **Memory-bounded LRU cache + velocity-aware prefetching (`PageCacheService`)** — caps RAM at **256 MB** for high-res pages and **32 MB** for thumbnails. Prioritizes visible pages first, prefetches 4 pages ahead in your scroll direction (2 behind), and drops obsolete render jobs on fling-scroll or rapid zoom.
+- **Instant cursor-anchored zoom** — `Ctrl + Wheel` immediately scales cached bitmaps via GPU under your cursor, then debounces crisp PDFium re-rasterization by 120 ms once zooming settles.
+- **Kinetic scrolling locked to display refresh** — `CompositionTarget.Rendering` eases wheel/key scrolling smoothly and unsubscribes completely at rest (0% idle CPU).
+- **Performance overlay** — optional live FPS and frame-time graph, WPF/PDFium render timings, cache and render-queue stats, plus scroll state and velocity. Enable it in **Settings → Performance & Cache** (or the quick settings popover).
+- **VSync toggle** — **Settings → Performance & Cache** (or the quick settings popover). On (default): smooth spring scrolling and auto-scroll tick on WPF's vsync'd `CompositionTarget.Rendering` clock. Off: PDF canvas animation runs on a 1 ms high-resolution waitable timer, decoupled from the composition clock so WPF can render as fast as it is able (lower latency, higher frame rate, may tear). Markdown rendering always stays on the vsync'd clock because `FlowDocumentScrollViewer` can only lay out once per WPF frame. The overlay header shows `VSYNC ON` / `VSYNC OFF`.
+
+## Find & Semantic Search
+
+Semantic search uses a local **Ollama** server. Start Ollama, press `Ctrl+F`, switch the search mode with the `Aa` button, enter the Ollama URL, and choose **Load models** to list installed models. Select a model to search; install one first with `ollama pull <model>` if the list is empty.
+
+PDF text is grouped into overlapping, sentence-aware passages and embedded once per file/model. Embeddings are cached in memory for repeat queries and persisted locally per model under `%LocalAppData%\SnappyPdfViewer\embeddings\<model>\`, so they survive restarts; interrupted indexing resumes from the last saved batch. EmbeddingGemma receives its retrieval query/document prefixes and available document or section titles. Results combine semantic and exact-term ranking and show up to ten distinct passages; their order is relative relevance, not a confidence score.
+
+Literal search works without Ollama. Semantic search currently applies to PDFs; Markdown search remains literal.
+
+## Chat with Document
+
+Chat with document lets you ask natural-language questions about the open file in a chat-style panel. Start Ollama and open a PDF or Markdown file, then toggle the panel from the speech-bubble button on the right of the toolbar or with `Ctrl+Shift+C`.
+
+1. Choose a **Chat** model (any installed Ollama chat model) and an **Index** model (the embedding model used for retrieval). Click **Load** to refresh the list from Ollama.
+2. Type a question in the composer and press `Enter` (`Shift+Enter` inserts a newline), or pick one of the starter prompts.
+3. Snappy retrieves the most relevant passages from the document with the same chunking, embedding cache, and hybrid ranking used by semantic search, then streams an answer from your chosen chat model. While a large document is being indexed for the first time, a progress card shows the current stage.
+4. Answers are grounded in the retrieved excerpts. PDF answers include clickable page chips (`p. N`) that jump to the cited page; Markdown documents show a `Document` chip. Use **Stop** to cancel at any time.
+
+The panel remembers separate conversations per open document for the current session, keeps the chat model, embedding model, open/closed state, and width in `state.json`, and shares the Ollama server URL with semantic search. Embeddings are reused from the semantic-search cache, so a document already indexed for search answers immediately. Chat requires a local Ollama server; nothing leaves your machine.
+
+<p align="center">
+  <img src="screenshots/chat.png" alt="Chat with Document answering a question about the open PDF with clickable page citations" width="820" />
+  <br>
+  <em>Ask a question and get a grounded answer with clickable page citations.</em>
+</p>
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+O` | Open PDF |
+| `Ctrl+F` | Find in document (`Enter` / `Shift+Enter` for next/prev) |
+| `Ctrl+Shift+C` | Toggle the Chat with document panel |
+| `Enter` / `Shift+Enter` | In the chat composer: send / insert a new line |
+| `Ctrl+Wheel` / `Ctrl++` / `Ctrl+-` | Zoom anchored at cursor |
+| `Ctrl+0` / `Ctrl+1` / `Ctrl+2` | Actual size (100%) / Fit Width / Fit Page |
+| `Ctrl+R` / `Ctrl+Shift+R` | Rotate clockwise / counter-clockwise |
+| `Ctrl+D` | Toggle Dark Reading Mode |
+| `Ctrl+B` | Toggle Thumbnail Sidebar |
+| `G` | Jump to page number |
+| `Space` + Drag / `Shift` + Middle-Drag | Hand pan |
+| Middle-click | Start/stop browser-style autoscroll (move away from the anchor to scroll faster) |
+| `Shift+Wheel` | Horizontal scroll |
+| `PageUp` / `PageDown` / `Home` / `End` | Navigate document |
+| `F11` | Toggle Fullscreen |
+| `Esc` | Close Find bar, chat panel, or exit Fullscreen |
+
+### Other interactions
+
+- **Drag-and-drop** any PDF onto the window
+- **Double-click** toggles between Fit Width and 135% zoom
+- **Browser-style middle-click autoscroll** — middle-click in a PDF or Markdown document to drop a scroll anchor, then move the pointer away from it to scroll in that direction; the farther you move, the faster it glides. Click again, scroll the wheel, or press `Esc` to stop.
+- **Resume state** — remembers last-read page, zoom level, rotation, sidebar state, and dark reading mode per file.
+
+## State & Storage
+
+Per-file state is stored in:
+
+```
+%LocalAppData%\SnappyPdfViewer\state.json
+```
+
+Crash logs are written to:
+
+```
+%LocalAppData%\SnappyPdfViewer\crash.log
+```
+
+Semantic-search / chat embeddings are persisted per model under:
+
+```
+%LocalAppData%\SnappyPdfViewer\embeddings\<model>\
+```
+
+## Requirements & Build
+
+- **Windows** (x64)
+- **.NET 8 SDK**
+- **Ollama** (local) — only needed for semantic search and chat with document
+
+```bash
+# Clone
+git clone https://github.com/BrandonBahret/SnappyPdfViewer.git
+cd SnappyPdfViewer
+
+# Build & run
+dotnet run -c Release
+
+# Or pass a PDF path directly on launch
+dotnet run -c Release -- "C:\path\to\document.pdf"
+```
+
+## Project Structure
+
+```
+SnappyPdfViewer/
+├── App.xaml / App.xaml.cs           # App resources, theme, crash handling
+├── MainWindow.xaml / MainWindow_xaml.cs  # Main shell & UI logic
+├── Controls/                        # PdfCanvasControl, AutoScrollIndicator, FrameTimeGraph
+├── Models/                          # PdfModels, ChatModels, DocumentTextSource, PdfNavigationHistory
+├── Services/                        # PdfDocumentEngine, PageCacheService, Ollama services, etc.
+├── app-icon.ico / app-icon.svg      # Application icon
+├── docs/                            # Guides and technical reference
+└── SnappyPdfViewer.csproj           # .NET 8 WPF project
+```
+
+## Contributing
+
+Contributions are welcome! Feel free to open an issue or submit a pull request.
+
+1. Fork the repo
+2. Create a feature branch (`git checkout -b feature/your-feature`)
+3. Commit your changes (`git commit -m "Add your feature"`)
+4. Push to the branch (`git push origin feature/your-feature`)
+5. Open a Pull Request
+
+Please make sure the project builds cleanly with `dotnet build -c Release` before submitting.
+
+## Dependencies & Credits
+
+- **[PDFium](https://pdfium.googlesource.com/pdfium/)** via **[Docnet.Core](https://github.com/docnet-io/docnet)** — native PDF rendering with raw BGRA output
+- **[PdfPig](https://github.com/UglyToad/PdfPig)** — spec-compliant PDF structure parsing for Table of Contents / outline extraction
+- **[Markdig](https://github.com/xoofx/Markdig)** — fast CommonMark / GFM Markdown parsing
+
+## License
+
+This project is licensed under the MIT License — see the [LICENSE](../LICENSE) file for details.
