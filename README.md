@@ -11,15 +11,31 @@ A lightweight, native Windows PDF & Markdown viewer built on **PDFium** (`Docnet
 ---
 
 <p align="center">
-  <img src="docs/screenshots/hero.png" alt="Snappy PDF Viewer screenshot" width="700" />
+  <img src="docs/screenshots/hero.png" alt="Snappy PDF Viewer — light reading mode with the virtualized thumbnail sidebar" width="860" />
   <br>
-  <em>Dark reading mode, virtualized thumbnail sidebar, and chat-with-document panel.</em>
+  <em>Light reading mode with the virtualized thumbnail sidebar.</em>
 </p>
 
-> 📸 **Screenshots coming soon!** Drop a `docs/screenshots/` folder in and reference images above.
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/dark.png" alt="Dark Reading Mode" width="100%" />
+      <br>
+      <sub><b>Dark Reading Mode</b> — soft charcoal paper inversion, easy on the eyes.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/chat.png" alt="Chat with Document" width="100%" />
+      <br>
+      <sub><b>Chat with Document</b> — questions answered from your PDF, with clickable page citations.</sub>
+    </td>
+  </tr>
+</table>
 
 ## Table of Contents
 
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [How It Stays Snappy](#how-it-stays-snappy)
 - [Requirements](#requirements)
@@ -91,6 +107,12 @@ Chat with document lets you ask natural-language questions about the open file i
 3. Snappy retrieves the most relevant passages from the document, then streams an answer from your chosen chat model. Answers include clickable page chips (`p. N`) that jump to the cited page.
 
 Everything runs locally — nothing leaves your machine. Chat requires a local Ollama server.
+
+<p align="center">
+  <img src="docs/screenshots/chat.png" alt="Chat with Document answering a question about the open PDF with clickable page citations" width="820" />
+  <br>
+  <em>Ask a question and get a grounded answer with clickable page citations.</em>
+</p>
 
 ## State & Storage
 

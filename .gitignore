@@ -53,5 +53,5 @@ desktop.ini
 %LocalAppData%\SnappyPdfViewer\crash.log
 %LocalAppData%\SnappyPdfViewer\embeddings/
 
-# Screenshots placeholder (add your own images here)
-docs/screenshots/*
+# Screenshots are tracked in the repo
+!docs/screenshots/
