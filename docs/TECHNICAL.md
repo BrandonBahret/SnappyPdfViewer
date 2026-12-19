@@ -1,4 +1,4 @@
-# Snappy PDF Viewer — Technical Reference
+# Snappy PDF Viewer: Technical Reference
 
 The deep dive behind [Snappy PDF Viewer](../README.md): how it stays fast, full feature details, the complete shortcut list, and the project layout.
 
@@ -16,13 +16,13 @@ The deep dive behind [Snappy PDF Viewer](../README.md): how it stays fast, full 
 
 ## How It Stays Snappy
 
-- **Single-node virtualized viewport (`PdfCanvasControl`)** — draws only the pages intersecting the viewport inside `OnRender()` using `O(log N)` binary search over cumulative page offsets. No massive DOM or WPF `ItemsControl` visual tree.
-- **Zero-copy raw BGRA rendering (`PdfDocumentEngine`)** — calls PDFium via `Docnet.Core` and feeds raw `BGRA32` pixels directly into frozen `BitmapSource` instances (no PNG/JPEG encode/decode overhead, safe cross-thread transfer).
-- **Memory-bounded LRU cache + velocity-aware prefetching (`PageCacheService`)** — caps RAM at **256 MB** for high-res pages and **32 MB** for thumbnails. Prioritizes visible pages first, prefetches 4 pages ahead in your scroll direction (2 behind), and drops obsolete render jobs on fling-scroll or rapid zoom.
-- **Instant cursor-anchored zoom** — `Ctrl + Wheel` immediately scales cached bitmaps via GPU under your cursor, then debounces crisp PDFium re-rasterization by 120 ms once zooming settles.
-- **Kinetic scrolling locked to display refresh** — `CompositionTarget.Rendering` eases wheel/key scrolling smoothly and unsubscribes completely at rest (0% idle CPU).
-- **Performance overlay** — optional live FPS and frame-time graph, WPF/PDFium render timings, cache and render-queue stats, plus scroll state and velocity. Enable it in **Settings → Performance & Cache** (or the quick settings popover).
-- **VSync toggle** — **Settings → Performance & Cache** (or the quick settings popover). On (default): smooth spring scrolling and auto-scroll tick on WPF's vsync'd `CompositionTarget.Rendering` clock. Off: PDF canvas animation runs on a 1 ms high-resolution waitable timer, decoupled from the composition clock so WPF can render as fast as it is able (lower latency, higher frame rate, may tear). Markdown rendering always stays on the vsync'd clock because `FlowDocumentScrollViewer` can only lay out once per WPF frame. The overlay header shows `VSYNC ON` / `VSYNC OFF`.
+- **Single-node virtualized viewport (`PdfCanvasControl`)**: draws only the pages intersecting the viewport inside `OnRender()` using `O(log N)` binary search over cumulative page offsets. No massive DOM or WPF `ItemsControl` visual tree.
+- **Zero-copy raw BGRA rendering (`PdfDocumentEngine`)**: calls PDFium via `Docnet.Core` and feeds raw `BGRA32` pixels directly into frozen `BitmapSource` instances (no PNG/JPEG encode/decode overhead, safe cross-thread transfer).
+- **Memory-bounded LRU cache + velocity-aware prefetching (`PageCacheService`)**: caps RAM at **256 MB** for high-res pages and **32 MB** for thumbnails. Prioritizes visible pages first, prefetches 4 pages ahead in your scroll direction (2 behind), and drops obsolete render jobs on fling-scroll or rapid zoom.
+- **Instant cursor-anchored zoom**: `Ctrl + Wheel` immediately scales cached bitmaps via GPU under your cursor, then debounces crisp PDFium re-rasterization by 120 ms once zooming settles.
+- **Kinetic scrolling locked to display refresh**: `CompositionTarget.Rendering` eases wheel/key scrolling smoothly and unsubscribes completely at rest (0% idle CPU).
+- **Performance overlay**: optional live FPS and frame-time graph, WPF/PDFium render timings, cache and render-queue stats, plus scroll state and velocity. Enable it in **Settings → Performance & Cache** (or the quick settings popover).
+- **VSync toggle**: **Settings → Performance & Cache** (or the quick settings popover). On (default): smooth spring scrolling and auto-scroll tick on WPF's vsync'd `CompositionTarget.Rendering` clock. Off: PDF canvas animation runs on a 1 ms high-resolution waitable timer, decoupled from the composition clock so WPF can render as fast as it is able (lower latency, higher frame rate, may tear). Markdown rendering always stays on the vsync'd clock because `FlowDocumentScrollViewer` can only lay out once per WPF frame. The overlay header shows `VSYNC ON` / `VSYNC OFF`.
 
 ## Find & Semantic Search
 
@@ -74,8 +74,8 @@ The panel remembers separate conversations per open document for the current ses
 
 - **Drag-and-drop** any PDF onto the window
 - **Double-click** toggles between Fit Width and 135% zoom
-- **Browser-style middle-click autoscroll** — middle-click in a PDF or Markdown document to drop a scroll anchor, then move the pointer away from it to scroll in that direction; the farther you move, the faster it glides. Click again, scroll the wheel, or press `Esc` to stop.
-- **Resume state** — remembers last-read page, zoom level, rotation, sidebar state, and dark reading mode per file.
+- **Browser-style middle-click autoscroll**: middle-click in a PDF or Markdown document to drop a scroll anchor, then move the pointer away from it to scroll in that direction; the farther you move, the faster it glides. Click again, scroll the wheel, or press `Esc` to stop.
+- **Resume state**: remembers last-read page, zoom level, rotation, sidebar state, and dark reading mode per file.
 
 ## State & Storage
 
@@ -101,7 +101,7 @@ Semantic-search / chat embeddings are persisted per model under:
 
 - **Windows** (x64)
 - **.NET 8 SDK**
-- **Ollama** (local) — only needed for semantic search and chat with document
+- **Ollama** (local): only needed for semantic search and chat with document
 
 ```bash
 # Clone
@@ -143,10 +143,10 @@ Please make sure the project builds cleanly with `dotnet build -c Release` befor
 
 ## Dependencies & Credits
 
-- **[PDFium](https://pdfium.googlesource.com/pdfium/)** via **[Docnet.Core](https://github.com/docnet-io/docnet)** — native PDF rendering with raw BGRA output
-- **[PdfPig](https://github.com/UglyToad/PdfPig)** — spec-compliant PDF structure parsing for Table of Contents / outline extraction
-- **[Markdig](https://github.com/xoofx/Markdig)** — fast CommonMark / GFM Markdown parsing
+- **[PDFium](https://pdfium.googlesource.com/pdfium/)** via **[Docnet.Core](https://github.com/docnet-io/docnet)**: native PDF rendering with raw BGRA output
+- **[PdfPig](https://github.com/UglyToad/PdfPig)**: spec-compliant PDF structure parsing for Table of Contents / outline extraction
+- **[Markdig](https://github.com/xoofx/Markdig)**: fast CommonMark / GFM Markdown parsing
 
 ## License
 
-This project is licensed under the MIT License — see the [LICENSE](../LICENSE) file for details.
+This project is licensed under the MIT License: see the [LICENSE](../LICENSE) file for details.

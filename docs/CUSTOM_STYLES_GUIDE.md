@@ -5,7 +5,7 @@ Snappy Viewer renders Markdown natively in WPF (no browser engine required) usin
 ## Quick workflow
 
 1. Copy or edit `starter-theme.css` (generated from **Settings → Starter CSS + guide**).
-2. Rename it to something like `my-theme.css` — the filename becomes the theme name in the dropdown.
+2. Rename it to something like `my-theme.css`: the filename becomes the theme name in the dropdown.
 3. Import it via **Import .css…** or place it in `%LocalAppData%\SnappyPdfViewer\styles\`.
 4. To update an imported theme after editing, re-import the same filename (it overwrites in place).
 5. To remove a custom theme, select it in Settings and click **Remove custom**.
