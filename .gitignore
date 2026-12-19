@@ -1,0 +1,57 @@
+# =========================
+# .NET / WPF / Visual Studio
+# =========================
+
+# Build output
+[Bb]in/
+[Oo]bj/
+out/
+
+# Publish output
+[Pp]ublish/
+
+# Visual Studio / VS Code
+.vs/
+.vscode/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.userprefs
+
+# ReSharper / Rider
+_ReSharper*/
+*.[Rr]e[Ss]harper
+*.DotSettings.user
+
+# Project output
+*.dll
+*.exe
+*.pdb
+*.cache
+*.ilk
+*.log
+*.deps.json
+*.runtimeconfig.json
+*.runtimeconfig.dev.json
+
+# NuGet
+*.nupkg
+*.nupkg.symbols
+[Pp]ackages/
+.nuget/
+
+# OS junk
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# =========================
+# App-specific runtime state (not part of source)
+# =========================
+%LocalAppData%\SnappyPdfViewer\state.json
+%LocalAppData%\SnappyPdfViewer\crash.log
+%LocalAppData%\SnappyPdfViewer\embeddings/
+
+# Screenshots placeholder (add your own images here)
+docs/screenshots/*

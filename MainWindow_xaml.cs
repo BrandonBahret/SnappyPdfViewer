@@ -1,0 +1,3292 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Text;
+using System.Windows;
+using System.Windows.Documents;
+using System.Windows.Media;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+using SnappyPdfViewer.Models;
+using SnappyPdfViewer.Services;
+
+namespace SnappyPdfViewer;
+
+public partial class MainWindow : Window
+{
+    private readonly PdfDocumentEngine _engine = new();
+    private readonly PageCacheService _cache;
+    private readonly RecentFilesService _recentFiles = new();
+    private readonly PdfNavigationHistory _pdfNavigationHistory = new();
+    private readonly MarkdownStylesheetService _mdStyles = new();
+    private readonly OllamaEmbeddingService _ollamaEmbeddings = new();
+    private readonly OllamaChatService _ollamaChat = new();
+    private readonly Dictionary<string, ChatSession> _chatSessions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DispatcherTimer _chatScrollTimer;
+    private readonly ObservableCollection<ThumbnailItem> _thumbnails = new();
+    private readonly ObservableCollection<OutlineEntry> _outlineEntries = new();
+    private readonly ObservableCollection<OutlineEntry> _visibleOutlineEntries = new();
+
+    private bool _suppressScrollEvents;
+    private bool _suppressThumbSelection;
+    private bool _suppressOutlineSelection;
+    private bool _suppressFilterEvents;
+    private bool _suppressReaderSettingsEvents;
+    private bool _suppressMdSettingsEvents;
+    private bool _suppressOutlineStateSave;
+
+    private bool _isMarkdownOpen;
+    private string? _currentMarkdownPath;
+    private string _currentMarkdownText = string.Empty;
+    private Dictionary<string, Block> _markdownAnchors = new();
+    private List<TextRange> _mdSearchHits = new();
+    private string _lastDarkMdThemeId = "builtin:slate-dark";
+
+    // Markdown smooth glide scrolling, auto-scroll, and active outline tracking
+    private ScrollViewer? _mdScrollViewer;
+    private double _mdScrollY;
+    private double _mdAppliedScrollY;
+    private double _mdTargetScrollY;
+    private double _mdVelocityY;
+    private bool _mdSpringActive;
+    private const double MarkdownStopEpsilonPx = 0.15;
+    private const double MarkdownStopVelocityPx = 4.0;
+    private bool _mdAutoScrolling;
+    private bool _mdMiddleAutoScrolling;
+    private Point _mdMiddleAnchor;
+    private Point _mdMiddlePointer;
+    private double _mdMiddleVelocityX;
+    private double _mdMiddleVelocityY;
+    private bool _mdRenderingHooked;
+    private bool _mdFitWidthActive;
+    private double _mdSavedColumnWidth = 820;
+    private long _mdLastFrameTicks;
+    private FrameClock? _mdFrameClock;
+    private bool _isFullscreen;
+    private WindowState _savedWindowStateBeforeFullscreen = WindowState.Normal;
+    private Rect _savedBoundsBeforeFullscreen;
+    private bool _savedSidebarBeforeFullscreen;
+    private bool _isTogglingFullscreen;
+
+    private CancellationTokenSource? _searchCts;
+    private CancellationTokenSource? _liveSearchDebounceCts;
+    private List<SearchHit> _searchHits = new();
+    private int _currentHitIndex = -1;
+    private string _lastQuery = string.Empty;
+
+    // Document chat state.
+    private ChatSession? _activeChatSession;
+    private CancellationTokenSource? _chatCts;
+    private bool _chatBusy;
+    private bool _chatModelsLoaded;
+    private bool _chatModelsLoading;
+    private bool _chatDocumentIsMarkdown;
+    private string? _chatDocumentPath;
+    private const int ChatPassagesToRetrieve = 6;
+
+    // Optional performance HUD state.
+    private readonly FrameMetricsMonitor _frameMonitor = new();
+    private DispatcherTimer? _perfOverlayTimer;
+    private double[] _perfGraphSamples = Array.Empty<double>();
+    private bool _perfOverlayEnabled;
+    private bool _perfOverlayActive;
+    private long _perfLastMdTick;
+    private double _perfLastMdOffset;
+    private bool? _perfVsyncShown;
+
+    public MainWindow(string? initialFile = null)
+    {
+        InitializeComponent();
+
+        OllamaEndpointBox.Text = _recentFiles.State.OllamaEndpoint;
+        if (!string.IsNullOrWhiteSpace(_recentFiles.State.EmbeddingModel))
+        {
+            EmbeddingModelBox.ItemsSource = new[] { _recentFiles.State.EmbeddingModel };
+            EmbeddingModelBox.SelectedIndex = 0;
+        }
+        SemanticSettingsPanel.Visibility = _recentFiles.State.SemanticSearch ? Visibility.Visible : Visibility.Collapsed;
+        ApplySearchModeVisual(_recentFiles.State.SemanticSearch);
+
+        // Restore chat model selections before Ollama is queried so the panel works immediately.
+        ChatEndpointBox.Text = _recentFiles.State.OllamaEndpoint;
+        if (!string.IsNullOrWhiteSpace(_recentFiles.State.ChatModel))
+        {
+            ChatModelBox.ItemsSource = new[] { _recentFiles.State.ChatModel };
+            ChatModelBox.SelectedIndex = 0;
+            ChatSetupPanel.Visibility = Visibility.Collapsed;
+            ChatSettingsToggle.IsChecked = false;
+        }
+        string? savedChatEmbedding = !string.IsNullOrWhiteSpace(_recentFiles.State.ChatEmbeddingModel)
+            ? _recentFiles.State.ChatEmbeddingModel
+            : _recentFiles.State.EmbeddingModel;
+        if (!string.IsNullOrWhiteSpace(savedChatEmbedding))
+        {
+            ChatEmbeddingModelBox.ItemsSource = new[] { savedChatEmbedding };
+            ChatEmbeddingModelBox.SelectedIndex = 0;
+        }
+        _chatScrollTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(120)
+        };
+        _chatScrollTimer.Tick += (_, _) => ScrollChatToEnd();
+        UpdateChatComposerState();
+
+        _cache = new PageCacheService(_engine);
+        _cache.PageRendered += OnCachePageRendered;
+
+        PdfCanvas.Attach(_engine, _cache);
+        PdfCanvas.CurrentPageChanged += OnCurrentPageChanged;
+        PdfCanvas.ZoomChanged += OnZoomChanged;
+        PdfCanvas.ScrollChanged += OnCanvasScrollChanged;
+        PdfCanvas.AutoScrollChanged += OnAutoScrollChanged;
+        PdfCanvas.InternalLinkNavigationRequested += link => NavigatePdfToTarget(
+            new PdfNavigationTarget(link.DestinationPageIndex, link.DestinationPoint), immediate: true);
+        PdfCanvas.HistoryNavigationRequested += goBack => NavigatePdfHistory(goBack);
+
+        ThumbnailList.ItemsSource = _thumbnails;
+        OutlineList.ItemsSource = _visibleOutlineEntries;
+
+        // Restore persisted preferences.
+        bool darkMode = _recentFiles.State.DarkReadingMode;
+        var savedFilter = _recentFiles.State.DarkFilter ?? DarkFilterSettings.PresetGraphite();
+        var savedReader = _recentFiles.State.Reader ?? new ReaderSettings();
+
+        DarkReadingToggle.IsChecked = darkMode;
+        SyncFilterControls(savedFilter);
+        PdfCanvas.SetDarkFilter(savedFilter, immediate: true);
+        PdfCanvas.SetInvertColors(darkMode);
+
+        SyncReaderFeatureControls();
+        PdfCanvas.SetSmoothScrolling(_recentFiles.State.SmoothScrolling);
+        PdfCanvas.SetShowPageShadow(_recentFiles.State.ShowPageShadow);
+        PdfCanvas.SetShowActiveOutline(_recentFiles.State.ShowActiveOutline);
+        PdfCanvas.SetActiveOutlineOpacity(_recentFiles.State.ActiveOutlineOpacity);
+
+        SyncReaderSettingsPage(savedReader);
+        SyncMarkdownStyleControls();
+        PdfCanvas.ApplyReaderSettings(savedReader);
+        _cache.Configure(savedReader.CacheLimitMb, savedReader.PrefetchAheadPages);
+        SyncPerformanceOverlayControls();
+        ApplyPerformanceOverlay(_recentFiles.State.ShowPerformanceOverlay);
+
+        SetSidebarVisible(false); // Never show an empty sidebar before a document is loaded.
+        PopulateEmptyRecentList();
+
+        Loaded += (_, _) =>
+        {
+            UpdateMaximizeBorder();
+            UpdatePerformanceOverlayActivity();
+            if (!string.IsNullOrEmpty(initialFile))
+            {
+                OpenDocument(initialFile);
+            }
+        };
+    }
+
+    #region Frameless Window Chrome Controls
+
+    private void MinimizeButton_Click(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState.Minimized;
+
+    private void MaximizeButton_Click(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized
+            ? WindowState.Normal
+            : WindowState.Maximized;
+
+    private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void Window_StateChanged(object sender, EventArgs e)
+    {
+        if (!_isTogglingFullscreen) UpdateMaximizeBorder();
+        UpdatePerformanceOverlayActivity();
+    }
+
+    private void UpdateMaximizeBorder()
+    {
+        if (_isFullscreen)
+        {
+            RootBorder.BorderThickness = new Thickness(0);
+            RootBorder.Margin = new Thickness(0);
+            MaximizeButton.ToolTip = "Restore";
+        }
+        else if (WindowState == WindowState.Maximized)
+        {
+            RootBorder.BorderThickness = new Thickness(0);
+            RootBorder.Margin = new Thickness(7);
+            MaximizeButton.ToolTip = "Restore";
+        }
+        else
+        {
+            RootBorder.BorderThickness = new Thickness(1);
+            RootBorder.Margin = new Thickness(0);
+            MaximizeButton.ToolTip = "Maximize";
+        }
+    }
+
+    private void AppMenuButton_Click(object sender, RoutedEventArgs e)
+    {
+        AppContextMenu.Items.Clear();
+
+        var openItem = new MenuItem { Header = "Open PDF or Markdown...  (Ctrl+O)" };
+        openItem.Click += OpenButton_Click;
+        AppContextMenu.Items.Add(openItem);
+
+        var sidebarItem = new MenuItem
+        {
+            Header = SidebarPanel.Visibility == Visibility.Visible
+                ? "Hide Sidebar  (Ctrl+B)"
+                : "Show Sidebar  (Ctrl+B)",
+            IsEnabled = HasActiveDocument
+        };
+        sidebarItem.Click += (_, _) => ToggleSidebar();
+        AppContextMenu.Items.Add(sidebarItem);
+
+        var settingsItem = new MenuItem { Header = "Settings...  (Ctrl+Shift+,)" };
+        settingsItem.Click += (_, _) => OpenSettingsPage();
+        AppContextMenu.Items.Add(settingsItem);
+
+        if (HasActiveDocument)
+        {
+            var fsItem = new MenuItem { Header = "Fullscreen  (F11)" };
+            fsItem.Click += (_, _) => ToggleFullscreen();
+            AppContextMenu.Items.Add(fsItem);
+        }
+
+        if (_recentFiles.State.RecentFiles.Count > 0)
+        {
+            AppContextMenu.Items.Add(new Separator());
+            foreach (var entry in _recentFiles.State.RecentFiles.Take(8))
+            {
+                var path = entry.FilePath;
+                var item = new MenuItem
+                {
+                    Header = IsMarkdownFile(path)
+                        ? $"{Path.GetFileName(path)}  (MD)"
+                        : $"{Path.GetFileName(path)}  (p. {entry.LastPageIndex + 1})",
+                    ToolTip = path,
+                    IsEnabled = File.Exists(path)
+                };
+                item.Click += (_, _) => OpenDocument(path);
+                AppContextMenu.Items.Add(item);
+            }
+        }
+
+        AppContextMenu.PlacementTarget = AppMenuButton;
+        AppContextMenu.IsOpen = true;
+    }
+
+    #endregion
+
+    #region Document Lifecycle
+
+    private bool HasActiveDocument => _engine.IsOpen || _isMarkdownOpen;
+
+    private static bool IsMarkdownFile(string filePath)
+    {
+        string ext = Path.GetExtension(filePath).ToLowerInvariant();
+        return ext is ".md" or ".markdown" or ".mdown" or ".mkd" or ".txt";
+    }
+
+    private void PopulateEmptyRecentList()
+    {
+        var items = _recentFiles.State.RecentFiles
+            .Where(r => File.Exists(r.FilePath))
+            .Take(6)
+            .Select(r => new EmptyRecentDisplay(
+                r.FilePath,
+                Path.GetFileName(r.FilePath),
+                IsMarkdownFile(r.FilePath) ? "Markdown" : $"page {r.LastPageIndex + 1}"))
+            .ToList();
+
+        EmptyRecentList.ItemsSource = items;
+        EmptyRecentSection.Visibility = items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void RecentEntryButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string path })
+        {
+            OpenDocument(path);
+        }
+    }
+
+    private void OpenDocument(string filePath)
+    {
+        if (IsMarkdownFile(filePath))
+            OpenMarkdown(filePath);
+        else
+            OpenPdf(filePath);
+    }
+
+    private void OpenMarkdown(string filePath)
+    {
+        if (!File.Exists(filePath))
+        {
+            MessageBox.Show(this, $"File not found:\n{filePath}", "Snappy Viewer",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        try
+        {
+            SaveCurrentFileProgress();
+            CancelSearch();
+            CancelChat();
+            ClearMarkdownSearchHighlights();
+            StopMarkdownMiddleAutoScroll();
+
+            _currentMarkdownText = File.ReadAllText(filePath);
+            _currentMarkdownPath = filePath;
+            _isMarkdownOpen = true;
+
+            // Hide PDF canvas and switch UI into clean Markdown reading mode.
+            PdfCanvas.SetAutoScroll(false);
+            PdfCanvas.StopMiddleAutoScroll();
+            PdfCanvas.Visibility = Visibility.Collapsed;
+            VerticalScrollBar.Visibility = Visibility.Collapsed;
+            HorizontalScrollBar.Visibility = Visibility.Collapsed;
+            MarkdownContainer.Visibility = Visibility.Visible;
+
+            PdfPageNavPanel.Visibility = Visibility.Collapsed;
+            PdfFitPanel.Visibility = Visibility.Visible;
+            FitPageButton.Visibility = Visibility.Collapsed;
+            RotateButton.Visibility = Visibility.Collapsed;
+            AutoScrollToggle.Visibility = Visibility.Visible;
+
+            PdfQuickDarkSection.Visibility = Visibility.Collapsed;
+            MdQuickStyleSection.Visibility = Visibility.Visible;
+
+            PagesTabRadio.Visibility = Visibility.Collapsed;
+            OutlineTabRadio.IsChecked = true;
+            ThumbnailList.Visibility = Visibility.Collapsed;
+            OutlinePanel.Visibility = Visibility.Visible;
+
+            var previous = _recentFiles.GetEntry(filePath);
+            double startZoomPct = previous is not null ? Math.Clamp(previous.LastZoom * 100.0, 50.0, 300.0) : 100.0;
+            MarkdownViewer.Zoom = startZoomPct;
+            ZoomPercentText.Text = $"{(int)Math.Round(startZoomPct)}%";
+
+            string fileName = Path.GetFileName(filePath);
+            Title = $"{fileName} — Snappy Viewer";
+            TitleFileNameText.Text = fileName;
+
+            EmptyStateOverlay.Visibility = Visibility.Collapsed;
+            SidebarToggleButton.Visibility = Visibility.Visible;
+            CenterControlsPanel.Visibility = Visibility.Visible;
+            RightReaderToolsPanel.Visibility = Visibility.Visible;
+            SetSidebarVisible(_recentFiles.State.SidebarVisible);
+
+            EnterChatDocument(filePath, isMarkdown: true);
+            SetChatPanelVisible(_recentFiles.State.ChatPanelVisible, save: false, focusInput: false);
+
+            double savedRatio = previous?.LastScrollRatio ?? 0.0;
+            _mdFitWidthActive = false;
+            RenderCurrentMarkdown(restoreScrollRatio: savedRatio);
+            _recentFiles.RecordFileProgress(filePath, 0, startZoomPct / 100.0, 0, savedRatio);
+            PopulateEmptyRecentList();
+            MarkdownViewer.Focus();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not open Markdown file:\n{ex.Message}", "Snappy Viewer",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void RenderCurrentMarkdown(double? restoreScrollRatio = null)
+    {
+        if (!_isMarkdownOpen) return;
+        StopMarkdownMiddleAutoScroll();
+
+        double targetRatio = restoreScrollRatio ?? GetMarkdownScrollRatio();
+
+        var mdSettings = _recentFiles.State.Markdown ?? new MarkdownSettings();
+        var effectiveSettings = mdSettings.Clone();
+        if (_mdFitWidthActive && MarkdownViewer.ActualWidth > 160)
+        {
+            effectiveSettings.MaxContentWidth = Math.Clamp(MarkdownViewer.ActualWidth - 48, 560, 2400);
+        }
+
+        var theme = _mdStyles.ResolveTheme(effectiveSettings.ActiveThemeId);
+        if (theme.IsDark) _lastDarkMdThemeId = theme.Id;
+
+        DarkReadingToggle.IsChecked = theme.IsDark;
+        MarkdownContainer.Background = new SolidColorBrush(theme.Background);
+
+        var result = MarkdownDocumentBuilder.Build(_currentMarkdownText, theme, effectiveSettings);
+        _markdownAnchors = result.Anchors;
+        MarkdownViewer.Document = result.Document;
+        ApplyMarkdownLayoutPadding();
+
+        _outlineEntries.Clear();
+        _visibleOutlineEntries.Clear();
+        foreach (var entry in result.Outline)
+            _outlineEntries.Add(entry);
+        PrepareOutlineEntries();
+        EmptyOutlineText.Visibility = _outlineEntries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _mdSearchHits.Clear();
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            AttachMarkdownScrollViewer();
+            if (_mdScrollViewer is not null && targetRatio > 0.001)
+            {
+                double maxOff = _mdScrollViewer.ScrollableHeight;
+                if (maxOff > 0)
+                {
+                    StopMarkdownSpring();
+                    ApplyMarkdownScrollOffset(Math.Clamp(targetRatio, 0, 1) * maxOff);
+                }
+            }
+            UpdateMarkdownActiveOutline();
+        });
+    }
+
+    private void AttachMarkdownScrollViewer()
+    {
+        var sv = FindDescendant<ScrollViewer>(MarkdownViewer);
+        if (ReferenceEquals(sv, _mdScrollViewer)) return;
+
+        StopMarkdownMiddleAutoScroll();
+        if (_mdScrollViewer is not null)
+        {
+            _mdScrollViewer.ScrollChanged -= MarkdownScrollViewer_ScrollChanged;
+        }
+        _mdScrollViewer = sv;
+        StopMarkdownSpring();
+        _mdScrollY = sv?.VerticalOffset ?? 0;
+        _mdTargetScrollY = _mdScrollY;
+        _mdAppliedScrollY = _mdScrollY;
+        if (_mdScrollViewer is not null)
+        {
+            _mdScrollViewer.ScrollChanged += MarkdownScrollViewer_ScrollChanged;
+        }
+    }
+
+    private void MarkdownScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (_mdScrollViewer is not null)
+        {
+            double offset = _mdScrollViewer.VerticalOffset;
+            if (_mdSpringActive || _mdAutoScrolling || _mdMiddleAutoScrolling)
+            {
+                // An offset that doesn't match what our animation last applied means the user
+                // grabbed the scrollbar (or something else navigated): hand control back to them.
+                if (Math.Abs(offset - _mdAppliedScrollY) > 1.0)
+                {
+                    if (_mdMiddleAutoScrolling) StopMarkdownMiddleAutoScroll();
+                    else StopMarkdownSpring();
+                    _mdScrollY = offset;
+                    _mdTargetScrollY = offset;
+                    _mdAppliedScrollY = offset;
+                }
+            }
+            else
+            {
+                // Idle: adopt any external navigation (scrollbar drag, outline click, search hit).
+                _mdScrollY = offset;
+                _mdTargetScrollY = offset;
+                _mdAppliedScrollY = offset;
+            }
+        }
+
+        if (_isMarkdownOpen)
+        {
+            UpdateMarkdownActiveOutline();
+        }
+    }
+
+    /// <summary>
+    /// Applies a Markdown scroll offset from our own tracked position. FlowDocumentScrollViewer
+    /// only refreshes <see cref="ScrollViewer.VerticalOffset"/> after layout, so reading it back
+    /// mid-animation stalls the spring on stale values; we keep the authoritative position here.
+    /// </summary>
+    private void ApplyMarkdownScrollOffset(double offset)
+    {
+        if (_mdScrollViewer is null) return;
+        double clamped = Math.Clamp(offset, 0, Math.Max(0, _mdScrollViewer.ScrollableHeight));
+        _mdScrollY = clamped;
+        _mdAppliedScrollY = clamped;
+        _mdScrollViewer.ScrollToVerticalOffset(clamped);
+    }
+
+    private double GetMarkdownScrollRatio()
+    {
+        if (_mdScrollViewer is null || _mdScrollViewer.ScrollableHeight <= 0.5) return 0;
+        return Math.Clamp(_mdScrollViewer.VerticalOffset / _mdScrollViewer.ScrollableHeight, 0.0, 1.0);
+    }
+
+    private void UpdateMarkdownActiveOutline()
+    {
+        if (!_isMarkdownOpen ||
+            SidebarPanel.Visibility != Visibility.Visible ||
+            OutlineTabRadio.IsChecked != true ||
+            _outlineEntries.Count == 0 ||
+            _mdScrollViewer is null)
+            return;
+
+        double viewportMid = 90; // Near top of reading pane feels most natural
+        int activeIdx = 0;
+
+        for (int i = 0; i < _outlineEntries.Count; i++)
+        {
+            var entry = _outlineEntries[i];
+            if (entry.AnchorId is null || !_markdownAnchors.TryGetValue(entry.AnchorId, out var block))
+                continue;
+
+            try
+            {
+                var rect = block.ContentStart.GetCharacterRect(LogicalDirection.Forward);
+                if (rect.Top <= viewportMid)
+                    activeIdx = i;
+                else
+                    break;
+            }
+            catch
+            {
+                break;
+            }
+        }
+
+        if (OutlineList.SelectedIndex != activeIdx)
+        {
+            _suppressOutlineSelection = true;
+            OutlineList.SelectedIndex = activeIdx;
+            OutlineList.ScrollIntoView(_outlineEntries[activeIdx]);
+            _suppressOutlineSelection = false;
+        }
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) return match;
+            var nested = FindDescendant<T>(child);
+            if (nested is not null) return nested;
+        }
+        return null;
+    }
+
+    private void OpenPdf(string filePath)
+    {
+        if (!File.Exists(filePath))
+        {
+            MessageBox.Show(this, $"File not found:\n{filePath}", "Snappy PDF Viewer",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        try
+        {
+            SaveCurrentFileProgress();
+            CancelSearch();
+            CancelChat();
+
+            _cache.Reset();
+            _engine.Open(filePath);
+
+            var previous = _recentFiles.GetEntry(filePath);
+            int startPage = previous is not null
+                ? Math.Clamp(previous.LastPageIndex, 0, Math.Max(0, _engine.PageCount - 1))
+                : 0;
+            double startZoom = previous?.LastZoom ?? 1.0;
+            int startRotation = previous?.LastRotation ?? 0;
+
+            _thumbnails.Clear();
+            for (int i = 0; i < _engine.PageCount; i++)
+            {
+                _thumbnails.Add(new ThumbnailItem
+                {
+                    PageIndex = i,
+                    IsCurrent = i == startPage
+                });
+            }
+
+            // Extract PDF Outline / Table of Contents asynchronously so opening stays instant.
+            _outlineEntries.Clear();
+            EmptyOutlineText.Visibility = Visibility.Collapsed;
+            _ = LoadOutlineAsync(filePath);
+
+            string fileName = Path.GetFileName(filePath);
+            Title = $"{fileName} — Snappy PDF Viewer";
+            TitleFileNameText.Text = fileName;
+            PageCountLabel.Text = $"of {_engine.PageCount}";
+            PageInputBox.Text = (startPage + 1).ToString();
+
+            _isMarkdownOpen = false;
+            _currentMarkdownPath = null;
+            _markdownAnchors.Clear();
+            _mdSearchHits.Clear();
+
+            MarkdownContainer.Visibility = Visibility.Collapsed;
+            PdfCanvas.Visibility = Visibility.Visible;
+            VerticalScrollBar.Visibility = Visibility.Visible;
+
+            StopMarkdownAutoScroll();
+            StopMarkdownMiddleAutoScroll();
+            StopMarkdownSpring();
+            PdfPageNavPanel.Visibility = Visibility.Visible;
+            PdfFitPanel.Visibility = Visibility.Visible;
+            FitPageButton.Visibility = Visibility.Visible;
+            RotateButton.Visibility = Visibility.Visible;
+            AutoScrollToggle.Visibility = Visibility.Visible;
+
+            PdfQuickDarkSection.Visibility = Visibility.Visible;
+            MdQuickStyleSection.Visibility = Visibility.Collapsed;
+            PagesTabRadio.Visibility = Visibility.Visible;
+
+            DarkReadingToggle.IsChecked = _recentFiles.State.DarkReadingMode;
+
+            EmptyStateOverlay.Visibility = Visibility.Collapsed;
+            SidebarToggleButton.Visibility = Visibility.Visible;
+            CenterControlsPanel.Visibility = Visibility.Visible;
+            RightReaderToolsPanel.Visibility = Visibility.Visible;
+            SetSidebarVisible(_recentFiles.State.SidebarVisible);
+
+            EnterChatDocument(filePath, isMarkdown: false);
+            SetChatPanelVisible(_recentFiles.State.ChatPanelVisible, save: false, focusInput: false);
+
+            PdfCanvas.DocumentLoaded(startPage, startZoom, startRotation);
+            _pdfNavigationHistory.Reset(startPage);
+
+            if (previous is null)
+            {
+                string defaultZoom = _recentFiles.State.Reader?.DefaultOpenZoom ?? "fit-width";
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => ApplyDefaultZoom(defaultZoom));
+            }
+
+            _recentFiles.RecordFileProgress(filePath, startPage, startZoom, startRotation);
+            PopulateEmptyRecentList();
+            PdfCanvas.Focus();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not open PDF:\n{ex.Message}", "Snappy PDF Viewer",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async Task LoadOutlineAsync(string filePath)
+    {
+        try
+        {
+            var entries = await Task.Run(() => PdfOutlineReader.ReadOutline(filePath)).ConfigureAwait(false);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (!string.Equals(_engine.FilePath, filePath, StringComparison.OrdinalIgnoreCase)) return;
+
+                _outlineEntries.Clear();
+                _visibleOutlineEntries.Clear();
+                foreach (var e in entries)
+                    _outlineEntries.Add(e);
+                PrepareOutlineEntries();
+                EmptyOutlineText.Visibility = _outlineEntries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            });
+        }
+        catch
+        {
+            // Non-fatal: PDF viewing continues normally even if bookmark parsing fails.
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (string.Equals(_engine.FilePath, filePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    EmptyOutlineText.Visibility = Visibility.Visible;
+                }
+            });
+        }
+    }
+
+    private void ApplyDefaultZoom(string mode)
+    {
+        switch (mode)
+        {
+            case "fit-page": PdfCanvas.FitPage(); break;
+            case "1.0": PdfCanvas.SetZoom(1.0); break;
+            case "1.25": PdfCanvas.SetZoom(1.25); break;
+            default: PdfCanvas.FitWidth(); break;
+        }
+    }
+
+    private void SaveCurrentFileProgress()
+    {
+        if (_isMarkdownOpen && _currentMarkdownPath is not null)
+        {
+            _recentFiles.RecordFileProgress(_currentMarkdownPath, 0, MarkdownViewer.Zoom / 100.0, 0, GetMarkdownScrollRatio());
+        }
+        else if (_engine.IsOpen && _engine.FilePath is not null)
+        {
+            _recentFiles.RecordFileProgress(
+                _engine.FilePath,
+                PdfCanvas.CurrentPageIndex,
+                PdfCanvas.Zoom,
+                PdfCanvas.RotationDegrees);
+        }
+    }
+
+    private void OnCurrentPageChanged(int pageIndex)
+    {
+        PageInputBox.Text = (pageIndex + 1).ToString();
+
+        for (int i = 0; i < _thumbnails.Count; i++)
+        {
+            _thumbnails[i].IsCurrent = i == pageIndex;
+        }
+
+        if (SidebarPanel.Visibility == Visibility.Visible &&
+            PagesTabRadio.IsChecked == true &&
+            pageIndex >= 0 && pageIndex < _thumbnails.Count)
+        {
+            _suppressThumbSelection = true;
+            ThumbnailList.SelectedIndex = pageIndex;
+            ThumbnailList.ScrollIntoView(_thumbnails[pageIndex]);
+            _suppressThumbSelection = false;
+        }
+        else if (SidebarPanel.Visibility == Visibility.Visible &&
+                 OutlineTabRadio.IsChecked == true &&
+                 _outlineEntries.Count > 0)
+        {
+            int activeOutlineIdx = -1;
+            for (int i = 0; i < _outlineEntries.Count; i++)
+            {
+                if (_outlineEntries[i].PageIndex <= pageIndex)
+                    activeOutlineIdx = i;
+                else
+                    break;
+            }
+
+            if (activeOutlineIdx >= 0 && OutlineList.SelectedIndex != activeOutlineIdx)
+            {
+                _suppressOutlineSelection = true;
+                OutlineList.SelectedIndex = activeOutlineIdx;
+                OutlineList.ScrollIntoView(_outlineEntries[activeOutlineIdx]);
+                _suppressOutlineSelection = false;
+            }
+        }
+    }
+
+    private void NavigatePdfToPage(int pageIndex, bool immediate)
+    {
+        if (!_engine.IsOpen || _isMarkdownOpen) return;
+        NavigatePdfToTarget(new PdfNavigationTarget(pageIndex), immediate);
+    }
+
+    private void NavigatePdfToTarget(PdfNavigationTarget target, bool immediate)
+    {
+        if (!_engine.IsOpen || _isMarkdownOpen) return;
+        _pdfNavigationHistory.Record(PdfCanvas.GetCurrentNavigationTarget());
+        _pdfNavigationHistory.Record(target with { PageIndex = Math.Clamp(target.PageIndex, 0, _engine.PageCount - 1) });
+        PdfCanvas.NavigateToTarget(target, immediate);
+    }
+
+    private void NavigatePdfHistory(bool goBack)
+    {
+        PdfNavigationTarget? target = goBack ? _pdfNavigationHistory.GoBack() : _pdfNavigationHistory.GoForward();
+        if (target is PdfNavigationTarget navigationTarget) PdfCanvas.NavigateToTarget(navigationTarget, immediate: false);
+    }
+
+    private void OnZoomChanged(double zoom)
+    {
+        ZoomPercentText.Text = $"{(int)Math.Round(zoom * 100)}%";
+    }
+
+    private void OnAutoScrollChanged(bool active)
+    {
+        AutoScrollToggle.IsChecked = active;
+        AutoScrollPill.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        if (active)
+        {
+            double speed = _recentFiles.State.Reader?.AutoScrollSpeedPxPerSec ?? 48;
+            AutoScrollPillText.Text = $"Auto-scroll • {Math.Round(speed)} px/s";
+        }
+    }
+
+    private void OnCanvasScrollChanged(double scrollY, double maxScrollY, double scrollX, double maxScrollX)
+    {
+        _suppressScrollEvents = true;
+
+        // Only touch scrollbar properties that actually changed: assigning identical values
+        // every animation frame still invalidates measure/arrange in WPF's ScrollBar template.
+        double maximumY = Math.Max(0, maxScrollY);
+        double viewportH = Math.Max(1, PdfCanvas.ActualHeight);
+        if (VerticalScrollBar.Minimum != 0) VerticalScrollBar.Minimum = 0;
+        if (VerticalScrollBar.Maximum != maximumY) VerticalScrollBar.Maximum = maximumY;
+        if (VerticalScrollBar.ViewportSize != viewportH) VerticalScrollBar.ViewportSize = viewportH;
+        double valueY = Math.Clamp(scrollY, 0, maximumY);
+        if (VerticalScrollBar.Value != valueY) VerticalScrollBar.Value = valueY;
+        bool verticalEnabled = maximumY > 0.5;
+        if (VerticalScrollBar.IsEnabled != verticalEnabled) VerticalScrollBar.IsEnabled = verticalEnabled;
+
+        bool needHoriz = maxScrollX > 2;
+        var horizVisibility = needHoriz ? Visibility.Visible : Visibility.Collapsed;
+        if (HorizontalScrollBar.Visibility != horizVisibility) HorizontalScrollBar.Visibility = horizVisibility;
+        if (needHoriz)
+        {
+            if (HorizontalScrollBar.Minimum != 0) HorizontalScrollBar.Minimum = 0;
+            if (HorizontalScrollBar.Maximum != maxScrollX) HorizontalScrollBar.Maximum = maxScrollX;
+            double viewportW = Math.Max(1, PdfCanvas.ActualWidth);
+            if (HorizontalScrollBar.ViewportSize != viewportW) HorizontalScrollBar.ViewportSize = viewportW;
+            double valueX = Math.Clamp(scrollX, 0, maxScrollX);
+            if (HorizontalScrollBar.Value != valueX) HorizontalScrollBar.Value = valueX;
+        }
+
+        _suppressScrollEvents = false;
+    }
+
+    private void OnCachePageRendered(PageCacheKey key, BitmapSource bitmap)
+    {
+        if (key.Tier != RenderTier.Thumbnail) return;
+        int activeSig = PdfCanvas.InvertColors ? PdfCanvas.DarkFilter.ComputeSignature() : 0;
+        if (key.RotationDegrees != PdfCanvas.RotationDegrees ||
+            key.InvertColors != PdfCanvas.InvertColors ||
+            key.FilterSignature != activeSig)
+            return;
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (key.PageIndex >= 0 && key.PageIndex < _thumbnails.Count)
+            {
+                _thumbnails[key.PageIndex].Image = bitmap;
+            }
+        });
+    }
+
+    #endregion
+
+    #region Quick Settings Popover & Full Settings Page
+
+    private void SyncFilterControls(DarkFilterSettings filter)
+    {
+        _suppressFilterEvents = true;
+        BgLevelSlider.Value = Math.Clamp(filter.BackgroundLevel, 0, 80);
+        TextLevelSlider.Value = Math.Clamp(filter.TextLevel, 150, 255);
+        WarmthSlider.Value = Math.Clamp(filter.Warmth, 0.0, 1.0);
+        KeepColorsCheckBox.IsChecked = !filter.Grayscale;
+        _suppressFilterEvents = false;
+    }
+
+    private DarkFilterSettings ReadFilterFromControls() => new()
+    {
+        BackgroundLevel = (int)Math.Round(BgLevelSlider.Value),
+        TextLevel = (int)Math.Round(TextLevelSlider.Value),
+        Contrast = _recentFiles.State.DarkFilter?.Contrast ?? 1.0,
+        Warmth = Math.Round(WarmthSlider.Value, 2),
+        Grayscale = KeepColorsCheckBox.IsChecked != true
+    };
+
+    private void ApplyDarkFilter(DarkFilterSettings filter, bool enableDarkMode, bool immediate)
+    {
+        _recentFiles.State.DarkFilter = filter.Clone();
+        if (enableDarkMode && !PdfCanvas.InvertColors)
+        {
+            DarkReadingToggle.IsChecked = true;
+            _recentFiles.State.DarkReadingMode = true;
+            PdfCanvas.SetInvertColors(true);
+        }
+        _recentFiles.Save();
+
+        PdfCanvas.SetDarkFilter(filter, immediate);
+        RefreshThumbnailImages();
+    }
+
+    private void DarkSettingsToggle_Click(object sender, RoutedEventArgs e)
+    {
+        DarkSettingsPopup.IsOpen = DarkSettingsToggle.IsChecked == true;
+    }
+
+    private void DarkSettingsPopup_Closed(object? sender, EventArgs e)
+    {
+        DarkSettingsToggle.IsChecked = false;
+    }
+
+    private void DarkFilterSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressFilterEvents || !IsLoaded) return;
+        ApplyDarkFilter(ReadFilterFromControls(), enableDarkMode: true, immediate: false);
+    }
+
+    private void KeepColorsCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressFilterEvents) return;
+        ApplyDarkFilter(ReadFilterFromControls(), enableDarkMode: true, immediate: true);
+    }
+
+    private void PresetBlack_Click(object sender, RoutedEventArgs e) =>
+        ApplyPreset(DarkFilterSettings.PresetBlack());
+
+    private void PresetGraphite_Click(object sender, RoutedEventArgs e) =>
+        ApplyPreset(DarkFilterSettings.PresetGraphite());
+
+    private void PresetSepia_Click(object sender, RoutedEventArgs e) =>
+        ApplyPreset(DarkFilterSettings.PresetSepia());
+
+    private void ApplyPreset(DarkFilterSettings preset)
+    {
+        SyncFilterControls(preset);
+        ApplyDarkFilter(preset, enableDarkMode: true, immediate: true);
+    }
+
+    private void SyncReaderFeatureControls()
+    {
+        _suppressFilterEvents = true;
+        SmoothScrollCheckBox.IsChecked = _recentFiles.State.SmoothScrolling;
+        PageShadowCheckBox.IsChecked = _recentFiles.State.ShowPageShadow;
+        PageOutlineCheckBox.IsChecked = _recentFiles.State.ShowActiveOutline;
+        int pct = (int)Math.Round(Math.Clamp(_recentFiles.State.ActiveOutlineOpacity, 0.0, 1.0) * 100.0);
+        OutlineOpacitySlider.Value = pct;
+        OutlineOpacityValue.Text = $"{pct}%";
+        OutlineOpacitySlider.IsEnabled = _recentFiles.State.ShowActiveOutline;
+        _suppressFilterEvents = false;
+    }
+
+    private void ReaderFeatureCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressFilterEvents) return;
+        bool smooth = SmoothScrollCheckBox.IsChecked == true;
+        bool shadow = PageShadowCheckBox.IsChecked == true;
+        bool outline = PageOutlineCheckBox.IsChecked == true;
+
+        _recentFiles.State.SmoothScrolling = smooth;
+        _recentFiles.State.ShowPageShadow = shadow;
+        _recentFiles.State.ShowActiveOutline = outline;
+        _recentFiles.Save();
+
+        PdfCanvas.SetSmoothScrolling(smooth);
+        PdfCanvas.SetShowPageShadow(shadow);
+        PdfCanvas.SetShowActiveOutline(outline);
+        OutlineOpacitySlider.IsEnabled = outline;
+    }
+
+    private void OutlineOpacitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressFilterEvents || !IsLoaded) return;
+        int pct = (int)Math.Round(e.NewValue);
+        double opacity = pct / 100.0;
+        OutlineOpacityValue.Text = $"{pct}%";
+        _recentFiles.State.ActiveOutlineOpacity = opacity;
+        _recentFiles.Save();
+        PdfCanvas.SetActiveOutlineOpacity(opacity);
+    }
+
+    private void OpenFullSettings_Click(object sender, RoutedEventArgs e) => OpenSettingsPage();
+
+    private void OpenSettingsPage()
+    {
+        DarkSettingsPopup.IsOpen = false;
+        SyncReaderSettingsPage(_recentFiles.State.Reader ?? new ReaderSettings());
+        SyncPerformanceOverlayControls();
+        SettingsOverlay.Visibility = Visibility.Visible;
+    }
+
+    private void CloseSettingsPage_Click(object sender, RoutedEventArgs e)
+    {
+        SettingsOverlay.Visibility = Visibility.Collapsed;
+        if (_isMarkdownOpen) MarkdownViewer.Focus(); else PdfCanvas.Focus();
+    }
+
+    private void SyncReaderSettingsPage(ReaderSettings r)
+    {
+        _suppressReaderSettingsEvents = true;
+
+        SetStiffnessSlider.Value = Math.Clamp(r.GlideStiffness, 4.0, 22.0);
+        SetWheelStepSlider.Value = Math.Clamp(r.WheelStepPx, 40, 240);
+        SetKeyStepSlider.Value = Math.Clamp(r.KeyboardStepPx, 40, 240);
+        SetPageGapSlider.Value = Math.Clamp(r.PageGapPx, 4, 48);
+        SetInvertScrollCheck.IsChecked = r.InvertScrollDirection;
+
+        SetWheelZoomSlider.Value = Math.Clamp(r.WheelZoomFactor, 1.05, 1.40);
+        SetButtonZoomSlider.Value = Math.Clamp(r.ButtonZoomFactor, 1.08, 1.50);
+        SetDebounceSlider.Value = Math.Clamp(r.RenderDebounceMs, 40, 300);
+        SetAnchorCursorCheck.IsChecked = r.AnchorZoomToCursor;
+
+        foreach (ComboBoxItem item in SetDefaultZoomCombo.Items)
+        {
+            if (string.Equals(item.Tag?.ToString(), r.DefaultOpenZoom, StringComparison.OrdinalIgnoreCase))
+            {
+                SetDefaultZoomCombo.SelectedItem = item;
+                break;
+            }
+        }
+
+        SetAutoSpeedSlider.Value = Math.Clamp(r.AutoScrollSpeedPxPerSec, 10, 240);
+        SetPauseAutoWheelCheck.IsChecked = r.PauseAutoScrollOnWheel;
+
+        SetPrefetchSlider.Value = Math.Clamp(r.PrefetchAheadPages, 1, 10);
+        SetCacheMbSlider.Value = Math.Clamp(r.CacheLimitMb, 64, 1024);
+        SetVSyncCheck.IsChecked = r.VSyncEnabled;
+        QuickVSyncCheck.IsChecked = r.VSyncEnabled;
+
+        UpdateReaderSettingsLabels(r);
+        _suppressReaderSettingsEvents = false;
+    }
+
+    private void UpdateReaderSettingsLabels(ReaderSettings r)
+    {
+        SetStiffnessVal.Text = r.GlideStiffness.ToString("0.0");
+        SetWheelStepVal.Text = $"{Math.Round(r.WheelStepPx)} px";
+        SetKeyStepVal.Text = $"{Math.Round(r.KeyboardStepPx)} px";
+        SetPageGapVal.Text = $"{Math.Round(r.PageGapPx)} px";
+        SetWheelZoomVal.Text = $"{r.WheelZoomFactor:0.00}×";
+        SetButtonZoomVal.Text = $"{r.ButtonZoomFactor:0.00}×";
+        SetDebounceVal.Text = $"{r.RenderDebounceMs} ms";
+        SetAutoSpeedVal.Text = $"{Math.Round(r.AutoScrollSpeedPxPerSec)} px/s";
+        SetPrefetchVal.Text = $"{r.PrefetchAheadPages} page{(r.PrefetchAheadPages == 1 ? "" : "s")}";
+        SetCacheMbVal.Text = $"{r.CacheLimitMb} MB";
+
+        if (PdfCanvas.IsAutoScrolling || _mdAutoScrolling)
+        {
+            AutoScrollPillText.Text = $"Auto-scroll • {Math.Round(r.AutoScrollSpeedPxPerSec)} px/s";
+        }
+    }
+
+    private ReaderSettings ReadReaderSettingsFromPage()
+    {
+        string defaultZoom = (SetDefaultZoomCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "fit-width";
+        return new ReaderSettings
+        {
+            GlideStiffness = Math.Round(SetStiffnessSlider.Value, 1),
+            WheelStepPx = Math.Round(SetWheelStepSlider.Value),
+            KeyboardStepPx = Math.Round(SetKeyStepSlider.Value),
+            PageGapPx = Math.Round(SetPageGapSlider.Value),
+            InvertScrollDirection = SetInvertScrollCheck.IsChecked == true,
+            WheelZoomFactor = Math.Round(SetWheelZoomSlider.Value, 2),
+            ButtonZoomFactor = Math.Round(SetButtonZoomSlider.Value, 2),
+            RenderDebounceMs = (int)Math.Round(SetDebounceSlider.Value),
+            DefaultOpenZoom = defaultZoom,
+            AnchorZoomToCursor = SetAnchorCursorCheck.IsChecked == true,
+            AutoScrollSpeedPxPerSec = Math.Round(SetAutoSpeedSlider.Value),
+            PauseAutoScrollOnWheel = SetPauseAutoWheelCheck.IsChecked == true,
+            PrefetchAheadPages = (int)Math.Round(SetPrefetchSlider.Value),
+            CacheLimitMb = (int)Math.Round(SetCacheMbSlider.Value),
+            VSyncEnabled = SetVSyncCheck.IsChecked != false
+        };
+    }
+
+    private void VSyncCheck_Click(object sender, RoutedEventArgs e)
+    {
+        bool enabled = sender is CheckBox check && check.IsChecked == true;
+        _suppressReaderSettingsEvents = true;
+        SetVSyncCheck.IsChecked = enabled;
+        QuickVSyncCheck.IsChecked = enabled;
+        _suppressReaderSettingsEvents = false;
+        CommitReaderSettings();
+        if (_mdFrameClock is not null)
+        {
+            _mdLastFrameTicks = Stopwatch.GetTimestamp();
+            // Markdown stays on the composition-synced clock regardless of the VSync toggle.
+            _mdFrameClock.VSync = true;
+        }
+        UpdatePerformanceOverlay();
+    }
+
+    private void CommitReaderSettings()
+    {
+        var r = ReadReaderSettingsFromPage();
+        _recentFiles.State.Reader = r.Clone();
+        _recentFiles.Save();
+        UpdateReaderSettingsLabels(r);
+        PdfCanvas.ApplyReaderSettings(r);
+        _cache.Configure(r.CacheLimitMb, r.PrefetchAheadPages);
+    }
+
+    private void ReaderSettingsChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressReaderSettingsEvents || !IsLoaded) return;
+        CommitReaderSettings();
+    }
+
+    private void ReaderSettingsCheckChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressReaderSettingsEvents || !IsLoaded) return;
+        CommitReaderSettings();
+    }
+
+    private void SetDefaultZoomCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressReaderSettingsEvents || !IsLoaded) return;
+        CommitReaderSettings();
+    }
+
+    private void ResetReaderSettings_Click(object sender, RoutedEventArgs e)
+    {
+        var defaults = new ReaderSettings();
+        SyncReaderSettingsPage(defaults);
+        CommitReaderSettings();
+    }
+
+    private void SyncMarkdownStyleControls()
+    {
+        _suppressMdSettingsEvents = true;
+        var md = _recentFiles.State.Markdown ?? new MarkdownSettings();
+        var themes = _mdStyles.GetAvailableThemes();
+
+        QuickMdThemeCombo.ItemsSource = themes;
+        SetMdThemeCombo.ItemsSource = themes;
+
+        var selected = themes.FirstOrDefault(t => string.Equals(t.Id, md.ActiveThemeId, StringComparison.OrdinalIgnoreCase))
+                       ?? themes[0];
+        QuickMdThemeCombo.SelectedItem = selected;
+        SetMdThemeCombo.SelectedItem = selected;
+        RemoveCssButton.IsEnabled = selected.IsCustomCss;
+
+        double fs = Math.Clamp(md.FontSize, 11, 26);
+        double mw = Math.Clamp(md.MaxContentWidth, 560, 1400);
+        double lh = Math.Clamp(md.LineHeightMultiplier, 1.2, 2.0);
+
+        QuickMdFontSlider.Value = fs;
+        QuickMdWidthSlider.Value = mw;
+        SetMdFontSlider.Value = fs;
+        SetMdWidthSlider.Value = mw;
+        SetMdLineHeightSlider.Value = lh;
+        QuickMdCenterCheck.IsChecked = md.CenterContent;
+        SetMdCenterCheck.IsChecked = md.CenterContent;
+
+        UpdateMarkdownStyleLabels(fs, mw, lh);
+        _suppressMdSettingsEvents = false;
+    }
+
+    private void UpdateMarkdownStyleLabels(double fs, double mw, double lh)
+    {
+        string fsLabel = $"{Math.Round(fs)} px";
+        string mwLabel = $"{Math.Round(mw)} px";
+        QuickMdFontVal.Text = fsLabel;
+        QuickMdWidthVal.Text = mwLabel;
+        SetMdFontVal.Text = fsLabel;
+        SetMdWidthVal.Text = mwLabel;
+        SetMdLineHeightVal.Text = $"{lh:0.00}×";
+    }
+
+    private void ApplyMarkdownThemeSelection(MarkdownTheme theme)
+    {
+        _recentFiles.State.Markdown ??= new MarkdownSettings();
+        _recentFiles.State.Markdown.ActiveThemeId = theme.Id;
+        if (theme.CssBaseFontSize.HasValue)
+            _recentFiles.State.Markdown.FontSize = Math.Clamp(theme.CssBaseFontSize.Value, 11, 26);
+        if (theme.CssMaxWidth.HasValue)
+            _recentFiles.State.Markdown.MaxContentWidth = Math.Clamp(theme.CssMaxWidth.Value, 560, 1400);
+        if (theme.CssLineHeightMultiplier.HasValue)
+            _recentFiles.State.Markdown.LineHeightMultiplier = Math.Clamp(theme.CssLineHeightMultiplier.Value, 1.2, 2.0);
+
+        _recentFiles.Save();
+        SyncMarkdownStyleControls();
+        RenderCurrentMarkdown();
+    }
+
+    private void QuickMdThemeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressMdSettingsEvents || !IsLoaded) return;
+        if (QuickMdThemeCombo.SelectedItem is MarkdownTheme theme)
+            ApplyMarkdownThemeSelection(theme);
+    }
+
+    private void SetMdThemeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressMdSettingsEvents || !IsLoaded) return;
+        if (SetMdThemeCombo.SelectedItem is MarkdownTheme theme)
+            ApplyMarkdownThemeSelection(theme);
+    }
+
+    private void QuickMdSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressMdSettingsEvents || !IsLoaded) return;
+        var md = _recentFiles.State.Markdown ??= new MarkdownSettings();
+        md.FontSize = Math.Round(QuickMdFontSlider.Value);
+        md.MaxContentWidth = Math.Round(QuickMdWidthSlider.Value);
+        _recentFiles.Save();
+        _suppressMdSettingsEvents = true;
+        SetMdFontSlider.Value = md.FontSize;
+        SetMdWidthSlider.Value = md.MaxContentWidth;
+        _suppressMdSettingsEvents = false;
+        UpdateMarkdownStyleLabels(md.FontSize, md.MaxContentWidth, md.LineHeightMultiplier);
+        RenderCurrentMarkdown();
+    }
+
+    private void MdSettingsSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressMdSettingsEvents || !IsLoaded) return;
+        var md = _recentFiles.State.Markdown ??= new MarkdownSettings();
+        md.FontSize = Math.Round(SetMdFontSlider.Value);
+        md.MaxContentWidth = Math.Round(SetMdWidthSlider.Value);
+        md.LineHeightMultiplier = Math.Round(SetMdLineHeightSlider.Value, 2);
+        _recentFiles.Save();
+        _suppressMdSettingsEvents = true;
+        QuickMdFontSlider.Value = md.FontSize;
+        QuickMdWidthSlider.Value = md.MaxContentWidth;
+        _suppressMdSettingsEvents = false;
+        UpdateMarkdownStyleLabels(md.FontSize, md.MaxContentWidth, md.LineHeightMultiplier);
+        RenderCurrentMarkdown();
+    }
+
+    private void ImportCss_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Filter = "CSS Stylesheets (*.css)|*.css|All Files (*.*)|*.*",
+            Title = "Import Markdown CSS Stylesheet"
+        };
+        if (dlg.ShowDialog(this) != true) return;
+
+        try
+        {
+            var imported = _mdStyles.ImportCssFile(dlg.FileName);
+            ApplyMarkdownThemeSelection(imported);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not import CSS file:\n{ex.Message}", "Snappy Viewer",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void RemoveCss_Click(object sender, RoutedEventArgs e)
+    {
+        if (SetMdThemeCombo.SelectedItem is not MarkdownTheme { IsCustomCss: true } theme) return;
+        if (_mdStyles.DeleteCustomTheme(theme.Id))
+        {
+            _recentFiles.State.Markdown ??= new MarkdownSettings();
+            _recentFiles.State.Markdown.ActiveThemeId = "builtin:slate-dark";
+            _recentFiles.Save();
+            SyncMarkdownStyleControls();
+            RenderCurrentMarkdown();
+        }
+    }
+
+    private void CreateStarterStyle_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var (cssPath, guidePath) = _mdStyles.CreateStarterFiles(overwrite: false);
+            SyncMarkdownStyleControls();
+            SettingsOverlay.Visibility = Visibility.Collapsed;
+            OpenMarkdown(guidePath);
+            Process.Start(new ProcessStartInfo(_mdStyles.StylesDirectory) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not create starter style files:\n{ex.Message}", "Snappy Viewer",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void OpenStylesFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            _mdStyles.EnsureStylesDirectoryExists();
+            Process.Start(new ProcessStartInfo(_mdStyles.StylesDirectory) { UseShellExecute = true });
+        }
+        catch
+        {
+            // Ignore shell launch errors.
+        }
+    }
+
+    private void MdCenterCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressMdSettingsEvents) return;
+        bool center = sender == QuickMdCenterCheck
+            ? QuickMdCenterCheck.IsChecked == true
+            : SetMdCenterCheck.IsChecked == true;
+
+        var md = _recentFiles.State.Markdown ??= new MarkdownSettings();
+        md.CenterContent = center;
+        _recentFiles.Save();
+
+        _suppressMdSettingsEvents = true;
+        QuickMdCenterCheck.IsChecked = center;
+        SetMdCenterCheck.IsChecked = center;
+        _suppressMdSettingsEvents = false;
+
+        ApplyMarkdownLayoutPadding();
+    }
+
+    private void MarkdownViewer_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_isMarkdownOpen)
+            ApplyMarkdownLayoutPadding();
+    }
+
+    private void ApplyMarkdownLayoutPadding()
+    {
+        var doc = MarkdownViewer.Document;
+        if (doc is null) return;
+
+        var md = _recentFiles.State.Markdown ?? new MarkdownSettings();
+        double zoomScale = Math.Max(0.25, MarkdownViewer.Zoom / 100.0);
+        // FlowDocument PagePadding is in unzoomed document DIPs.
+        double viewportW = Math.Max(400, (MarkdownViewer.ActualWidth - 20) / zoomScale);
+        double minSide = 40.0;
+
+        if (_mdFitWidthActive)
+        {
+            doc.PagePadding = new Thickness(minSide, 34, minSide, 56);
+            return;
+        }
+
+        double maxW = Math.Clamp(md.MaxContentWidth, 560, 1400);
+        double extra = Math.Max(0, viewportW - maxW);
+        if (md.CenterContent)
+        {
+            double side = Math.Max(minSide, extra * 0.5);
+            doc.PagePadding = new Thickness(side, 34, side, 56);
+        }
+        else
+        {
+            doc.PagePadding = new Thickness(minSide, 34, Math.Max(minSide, extra), 56);
+        }
+    }
+
+    private void MarkdownViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        // Any wheel input ends the middle-click gesture before normal wheel/zoom behavior resumes.
+        StopMarkdownMiddleAutoScroll();
+
+        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            double factor = _recentFiles.State.Reader?.WheelZoomFactor ?? 1.14;
+            double next = e.Delta > 0 ? MarkdownViewer.Zoom * factor : MarkdownViewer.Zoom / factor;
+            SetMarkdownZoom(next, e.GetPosition(MarkdownViewer));
+            e.Handled = true;
+            return;
+        }
+
+        if (_mdAutoScrolling && _recentFiles.State.Reader?.PauseAutoScrollOnWheel != false)
+        {
+            StopMarkdownAutoScroll();
+        }
+
+        double wheelStep = _recentFiles.State.Reader?.WheelStepPx ?? 112.0;
+        double deltaY = -e.Delta / 120.0 * wheelStep;
+        bool isTouchpad = Math.Abs(e.Delta) < 120;
+        ScrollMarkdownBy(deltaY, smooth: !isTouchpad);
+        e.Handled = true;
+    }
+
+    #region Markdown Middle-Click Autoscroll
+
+    private void MarkdownViewer_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        // While autoscroll is active, any further click dismisses it (middle-click toggles too).
+        if (_mdMiddleAutoScrolling)
+        {
+            StopMarkdownMiddleAutoScroll();
+            if (e.ChangedButton != MouseButton.Right) e.Handled = true;
+            return;
+        }
+
+        if (e.ChangedButton != MouseButton.Middle) return;
+        e.Handled = true;
+
+        if (!_isMarkdownOpen) return;
+        AttachMarkdownScrollViewer();
+        if (_mdScrollViewer is null) return;
+        if (_mdScrollViewer.ScrollableHeight <= 0.5 && _mdScrollViewer.ScrollableWidth <= 0.5) return;
+
+        // The toolbar auto-scroll and the middle-click gesture are mutually exclusive.
+        StopMarkdownAutoScroll();
+        StopMarkdownSpring();
+
+        if (!MarkdownViewer.CaptureMouse()) return;
+        MarkdownViewer.Focus();
+
+        _mdScrollY = _mdScrollViewer.VerticalOffset;
+        _mdTargetScrollY = _mdScrollY;
+        _mdAppliedScrollY = _mdScrollY;
+        _mdMiddleAutoScrolling = true;
+        _mdMiddleAnchor = e.GetPosition(AutoScrollOverlay);
+        _mdMiddlePointer = _mdMiddleAnchor;
+        _mdMiddleVelocityX = 0;
+        _mdMiddleVelocityY = 0;
+
+        AutoScrollOverlay.Show(_mdMiddleAnchor, _mdMiddlePointer);
+        Mouse.OverrideCursor = Cursors.None;
+    }
+
+    private void MarkdownViewer_PreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_mdMiddleAutoScrolling) return;
+
+        _mdMiddlePointer = e.GetPosition(AutoScrollOverlay);
+        AutoScrollOverlay.UpdatePointer(_mdMiddlePointer);
+        var (vx, vy) = GetMarkdownMiddleVelocity();
+        _mdMiddleVelocityX = vx;
+        _mdMiddleVelocityY = vy;
+
+        if (vx != 0 || vy != 0)
+        {
+            EnsureMarkdownRenderingHook();
+        }
+        else if (!_mdSpringActive && !_mdAutoScrolling)
+        {
+            // Idle inside the dead zone or at a document edge: release the frame clock.
+            _mdFrameClock?.Stop();
+            _mdRenderingHooked = false;
+        }
+
+        e.Handled = true;
+    }
+
+    private void MarkdownViewer_PreviewMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        // Releasing the middle button must not cancel autoscroll; a later click does that.
+        if (_mdMiddleAutoScrolling && e.ChangedButton == MouseButton.Middle)
+            e.Handled = true;
+    }
+
+    private void MarkdownViewer_LostMouseCapture(object sender, MouseEventArgs e)
+    {
+        if (_mdMiddleAutoScrolling) StopMarkdownMiddleAutoScroll();
+    }
+
+    private (double X, double Y) GetMarkdownMiddleVelocity()
+    {
+        if (!_mdMiddleAutoScrolling || _mdScrollViewer is null) return (0, 0);
+
+        double viewportW = AutoScrollOverlay.ActualWidth > 1 ? AutoScrollOverlay.ActualWidth : MarkdownViewer.ActualWidth;
+        double viewportH = AutoScrollOverlay.ActualHeight > 1 ? AutoScrollOverlay.ActualHeight : MarkdownViewer.ActualHeight;
+        var (vx, vy) = AutoScrollPhysics.ComputeVelocity(_mdMiddleAnchor, _mdMiddlePointer, viewportW, viewportH);
+
+        double maxX = _mdScrollViewer.ScrollableWidth;
+        double maxY = _mdScrollViewer.ScrollableHeight;
+        double currentX = _mdScrollViewer.HorizontalOffset;
+        if ((vx < 0 && currentX <= 0.001) || (vx > 0 && currentX >= maxX - 0.001)) vx = 0;
+        if ((vy < 0 && _mdScrollY <= 0.001) || (vy > 0 && _mdScrollY >= maxY - 0.001)) vy = 0;
+        return (vx, vy);
+    }
+
+    private bool AdvanceMarkdownMiddleAutoScroll(double dt)
+    {
+        if (_mdScrollViewer is null) return false;
+
+        var (vx, vy) = GetMarkdownMiddleVelocity();
+        _mdMiddleVelocityX = vx;
+        _mdMiddleVelocityY = vy;
+        if (vx == 0 && vy == 0) return false;
+
+        if (vx != 0)
+        {
+            double nextX = Math.Clamp(_mdScrollViewer.HorizontalOffset + vx * dt, 0, _mdScrollViewer.ScrollableWidth);
+            _mdScrollViewer.ScrollToHorizontalOffset(nextX);
+        }
+        if (vy != 0)
+        {
+            ApplyMarkdownScrollOffset(_mdScrollY + vy * dt);
+            _mdTargetScrollY = _mdScrollY;
+        }
+        return true;
+    }
+
+    private void StopMarkdownMiddleAutoScroll()
+    {
+        if (!_mdMiddleAutoScrolling) return;
+
+        _mdMiddleAutoScrolling = false;
+        _mdMiddleVelocityX = 0;
+        _mdMiddleVelocityY = 0;
+        _mdTargetScrollY = _mdScrollY;
+        AutoScrollOverlay.Hide();
+
+        if (MarkdownViewer.IsMouseCaptured) MarkdownViewer.ReleaseMouseCapture();
+        if (Mouse.OverrideCursor is not null) Mouse.OverrideCursor = null;
+
+        if (!_mdSpringActive && !_mdAutoScrolling)
+        {
+            _mdFrameClock?.Stop();
+            _mdRenderingHooked = false;
+        }
+    }
+
+    #endregion
+
+    private void SetMarkdownZoom(double zoomPercent, Point? anchorInViewer = null)
+    {
+        StopMarkdownMiddleAutoScroll();
+        double clamped = Math.Clamp(zoomPercent, 50.0, 300.0);
+        double oldZoom = MarkdownViewer.Zoom;
+        if (Math.Abs(clamped - oldZoom) < 0.01) return;
+
+        AttachMarkdownScrollViewer();
+        var scrollViewer = _mdScrollViewer;
+        double anchorX = scrollViewer is null ? MarkdownViewer.ActualWidth * 0.5 : scrollViewer.ViewportWidth * 0.5;
+        double anchorY = scrollViewer is null ? MarkdownViewer.ActualHeight * 0.5 : scrollViewer.ViewportHeight * 0.5;
+        bool anchorToCursor = _recentFiles.State.Reader?.AnchorZoomToCursor != false;
+        if (anchorToCursor && anchorInViewer.HasValue && scrollViewer is not null)
+        {
+            Point point = MarkdownViewer.TranslatePoint(anchorInViewer.Value, scrollViewer);
+            anchorX = point.X;
+            anchorY = point.Y;
+        }
+
+        double ratio = clamped / oldZoom;
+        double contentX = (scrollViewer?.HorizontalOffset ?? 0) + anchorX;
+        double contentY = (scrollViewer?.VerticalOffset ?? 0) + anchorY;
+        MarkdownViewer.Zoom = clamped;
+        ZoomPercentText.Text = $"{(int)Math.Round(clamped)}%";
+        ApplyMarkdownLayoutPadding();
+
+        // FlowDocumentScrollViewer lays out the new zoom on the next dispatcher pass.
+        // Restore the same document point beneath the cursor (or viewport center).
+        if (scrollViewer is not null)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                if (!ReferenceEquals(scrollViewer, _mdScrollViewer)) return;
+                StopMarkdownSpring();
+                scrollViewer.ScrollToHorizontalOffset(Math.Max(0, contentX * ratio - anchorX));
+                ApplyMarkdownScrollOffset(Math.Max(0, contentY * ratio - anchorY));
+            });
+        }
+    }
+
+    #endregion
+
+    #region Sidebar, Reader Toolbar & Auto-Scroll
+
+    private void OpenButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Filter = "Supported Documents (*.pdf;*.md;*.markdown;*.txt)|*.pdf;*.md;*.markdown;*.mdown;*.mkd;*.txt|PDF Documents (*.pdf)|*.pdf|Markdown Files (*.md;*.markdown;*.mdown;*.mkd)|*.md;*.markdown;*.mdown;*.mkd|Text Files (*.txt)|*.txt|All Files (*.*)|*.*",
+            Title = "Open PDF or Markdown"
+        };
+        if (dlg.ShowDialog(this) == true)
+        {
+            OpenDocument(dlg.FileName);
+        }
+    }
+
+    private void SidebarToggleButton_Click(object sender, RoutedEventArgs e) => ToggleSidebar();
+
+    private void ToggleSidebar()
+    {
+        bool next = SidebarPanel.Visibility != Visibility.Visible;
+        SetSidebarVisible(next);
+        _recentFiles.State.SidebarVisible = next;
+        _recentFiles.Save();
+    }
+
+    private void SetSidebarVisible(bool visible)
+    {
+        SidebarPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        SidebarSplitter.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        SidebarColumn.Width = visible ? new GridLength(204) : new GridLength(0);
+        SidebarToggleButton.IsChecked = visible;
+    }
+
+    private void SidebarTab_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        bool showPages = PagesTabRadio.IsChecked == true;
+        ThumbnailList.Visibility = showPages ? Visibility.Visible : Visibility.Collapsed;
+        OutlinePanel.Visibility = showPages ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void PrepareOutlineEntries()
+    {
+        var savedExpandedEntries = _engine.FilePath is not null
+            ? _recentFiles.GetEntry(_engine.FilePath)?.ExpandedOutlineEntryIndices.ToHashSet()
+            : null;
+        _suppressOutlineStateSave = true;
+        for (int i = 0; i < _outlineEntries.Count; i++)
+        {
+            var entry = _outlineEntries[i];
+            entry.HasChildren = i + 1 < _outlineEntries.Count && _outlineEntries[i + 1].Level > entry.Level;
+            entry.IsExpanded = entry.HasChildren && savedExpandedEntries?.Contains(entry.OutlineIndex) == true;
+        }
+        _suppressOutlineStateSave = false;
+        RebuildVisibleOutline();
+    }
+
+    private void RebuildVisibleOutline()
+    {
+        _visibleOutlineEntries.Clear();
+        var collapsedLevels = new Stack<int>();
+        foreach (var entry in _outlineEntries)
+        {
+            while (collapsedLevels.Count > 0 && entry.Level <= collapsedLevels.Peek())
+                collapsedLevels.Pop();
+            if (collapsedLevels.Count > 0) continue;
+            _visibleOutlineEntries.Add(entry);
+            if (entry.HasChildren && !entry.IsExpanded) collapsedLevels.Push(entry.Level);
+        }
+    }
+
+    private void OutlineExpandButton_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not OutlineEntry entry || !entry.HasChildren) return;
+        entry.IsExpanded = !entry.IsExpanded;
+        RebuildVisibleOutline();
+        SaveOutlineState();
+        e.Handled = true;
+    }
+
+    private void SaveOutlineState()
+    {
+        if (_suppressOutlineStateSave || _engine.FilePath is null) return;
+        var recentEntry = _recentFiles.GetEntry(_engine.FilePath);
+        if (recentEntry is null) return;
+        recentEntry.ExpandedOutlineEntryIndices = _outlineEntries
+            .Where(entry => entry.HasChildren && entry.IsExpanded)
+            .Select(entry => entry.OutlineIndex)
+            .ToList();
+        _recentFiles.Save();
+    }
+
+    private void OutlineList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressOutlineSelection) return;
+        if (OutlineList.SelectedItem is OutlineEntry entry)
+        {
+            if (_isMarkdownOpen && entry.AnchorId is not null &&
+                _markdownAnchors.TryGetValue(entry.AnchorId, out var targetBlock))
+            {
+                targetBlock.BringIntoView();
+            }
+            else if (!_isMarkdownOpen)
+            {
+                NavigatePdfToPage(entry.PageIndex, immediate: false);
+            }
+        }
+    }
+
+    private void AutoScrollToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isMarkdownOpen) SetMarkdownAutoScroll(!_mdAutoScrolling);
+        else PdfCanvas.ToggleAutoScroll();
+    }
+
+    private void StopAutoScroll_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isMarkdownOpen) SetMarkdownAutoScroll(false);
+        else PdfCanvas.SetAutoScroll(false);
+    }
+
+    private void SetMarkdownAutoScroll(bool active)
+    {
+        if (active) StopMarkdownMiddleAutoScroll();
+        AttachMarkdownScrollViewer();
+        _mdAutoScrolling = active;
+        if (active)
+        {
+            StopMarkdownSpring();
+            _mdScrollY = _mdScrollViewer?.VerticalOffset ?? _mdScrollY;
+        }
+        OnAutoScrollChanged(active);
+        EnsureMarkdownRenderingHook();
+    }
+
+    private void StopMarkdownAutoScroll()
+    {
+        if (!_mdAutoScrolling) return;
+        _mdAutoScrolling = false;
+        OnAutoScrollChanged(false);
+    }
+
+    private void StopMarkdownSpring()
+    {
+        _mdSpringActive = false;
+        _mdVelocityY = 0;
+    }
+
+    private void ScrollMarkdownBy(double deltaY, bool smooth)
+    {
+        StopMarkdownMiddleAutoScroll();
+        AttachMarkdownScrollViewer();
+        if (_mdScrollViewer is null) return;
+
+        bool invert = _recentFiles.State.Reader?.InvertScrollDirection == true;
+        double d = invert ? -deltaY : deltaY;
+
+        if (!smooth || _recentFiles.State.SmoothScrolling != true)
+        {
+            StopMarkdownSpring();
+            double baseOffset = _mdScrollViewer.VerticalOffset;
+            _mdScrollY = baseOffset;
+            _mdTargetScrollY = baseOffset;
+            ApplyMarkdownScrollOffset(baseOffset + d);
+            return;
+        }
+
+        if (!_mdSpringActive)
+        {
+            // Sync to the real scrollbar position in case of external navigation since last glide.
+            _mdScrollY = _mdScrollViewer.VerticalOffset;
+            _mdTargetScrollY = _mdScrollY;
+            _mdVelocityY = 0;
+        }
+
+        double nextTarget = Math.Clamp(_mdTargetScrollY + d, 0, _mdScrollViewer.ScrollableHeight);
+        // Reversing direction mid-glide: bleed opposing momentum for crisp responsiveness (matches PDF canvas).
+        if ((nextTarget > _mdTargetScrollY && _mdVelocityY < 0) || (nextTarget < _mdTargetScrollY && _mdVelocityY > 0))
+            _mdVelocityY *= 0.2;
+        _mdTargetScrollY = nextTarget;
+        _mdSpringActive = true;
+        EnsureMarkdownRenderingHook();
+    }
+
+    private void EnsureMarkdownRenderingHook()
+    {
+        if (_mdRenderingHooked) return;
+        _mdRenderingHooked = true;
+        _mdLastFrameTicks = 0;
+        _mdFrameClock ??= new FrameClock(Dispatcher, OnMarkdownFrame);
+        // FlowDocumentScrollViewer can only lay out and compose on WPF's frame clock. Driving it
+        // from the uncapped 1 ms timer floods the dispatcher with scroll/layout work, which makes
+        // Markdown glides drag on and feel laggy, so Markdown always uses the composition-synced clock.
+        _mdFrameClock.VSync = true;
+        _mdFrameClock.Start();
+    }
+
+    private void OnMarkdownFrame()
+    {
+        if (!_isMarkdownOpen || (!_mdSpringActive && !_mdAutoScrolling && !_mdMiddleAutoScrolling) || _mdScrollViewer is null)
+        {
+            _mdFrameClock?.Stop();
+            _mdRenderingHooked = false;
+            return;
+        }
+
+        long now = Stopwatch.GetTimestamp();
+        double dt = _mdLastFrameTicks == 0
+            ? 1.0 / 60.0
+            : Math.Clamp((now - _mdLastFrameTicks) / (double)Stopwatch.Frequency, 0.001, 0.05);
+        _mdLastFrameTicks = now;
+
+        if (_mdMiddleAutoScrolling)
+        {
+            if (!AdvanceMarkdownMiddleAutoScroll(dt))
+            {
+                // Idle inside the dead zone or at a document edge: release the frame clock.
+                _mdFrameClock?.Stop();
+                _mdRenderingHooked = false;
+            }
+            return;
+        }
+
+        if (_mdAutoScrolling)
+        {
+            double speed = _recentFiles.State.Reader?.AutoScrollSpeedPxPerSec ?? 48.0;
+            double next = _mdScrollY + speed * dt;
+            if (next >= _mdScrollViewer.ScrollableHeight)
+            {
+                ApplyMarkdownScrollOffset(_mdScrollViewer.ScrollableHeight);
+                StopMarkdownAutoScroll();
+            }
+            else
+            {
+                ApplyMarkdownScrollOffset(next);
+            }
+            return;
+        }
+
+        if (_mdSpringActive)
+        {
+            double omega = Math.Clamp(_recentFiles.State.Reader?.GlideStiffness ?? 10.5, 4.0, 22.0);
+            double maxY = _mdScrollViewer.ScrollableHeight;
+
+            // Exact analytical critically damped spring, stepped from our own tracked position
+            // so animation speed is independent of when WPF finishes the layout pass.
+            double x0 = _mdScrollY - _mdTargetScrollY;
+            double c = _mdVelocityY + omega * x0;
+            double exp = Math.Exp(-omega * dt);
+            double newX = (x0 + c * dt) * exp;
+            double newV = (_mdVelocityY - c * omega * dt) * exp;
+            double newY = _mdTargetScrollY + newX;
+
+            if (newY < 0) { newY = 0; newV = 0; }
+            else if (newY > maxY) { newY = maxY; newV = 0; }
+
+            if (Math.Abs(newY - _mdTargetScrollY) < MarkdownStopEpsilonPx && Math.Abs(newV) < MarkdownStopVelocityPx)
+            {
+                ApplyMarkdownScrollOffset(_mdTargetScrollY);
+                StopMarkdownSpring();
+            }
+            else
+            {
+                _mdVelocityY = newV;
+                ApplyMarkdownScrollOffset(newY);
+            }
+        }
+    }
+
+    private void PageInputBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        if (int.TryParse(PageInputBox.Text.Trim(), out int pageNum))
+        {
+            NavigatePdfToPage(pageNum - 1, immediate: true);
+        }
+        PdfCanvas.Focus();
+        e.Handled = true;
+    }
+
+    private void ZoomIn_Click(object sender, RoutedEventArgs e)
+    {
+        double factor = _recentFiles.State.Reader?.ButtonZoomFactor ?? 1.18;
+        if (_isMarkdownOpen) SetMarkdownZoom(MarkdownViewer.Zoom * factor);
+        else PdfCanvas.SetZoom(PdfCanvas.Zoom * factor, notifyFitInvalidated: true);
+    }
+
+    private void ZoomOut_Click(object sender, RoutedEventArgs e)
+    {
+        double factor = _recentFiles.State.Reader?.ButtonZoomFactor ?? 1.18;
+        if (_isMarkdownOpen) SetMarkdownZoom(MarkdownViewer.Zoom / factor);
+        else PdfCanvas.SetZoom(PdfCanvas.Zoom / factor, notifyFitInvalidated: true);
+    }
+
+    private void ZoomPercentText_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (_isMarkdownOpen) SetMarkdownZoom(100.0);
+        else PdfCanvas.SetZoom(1.0, notifyFitInvalidated: true);
+    }
+
+    private void FitWidth_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isMarkdownOpen)
+        {
+            _mdFitWidthActive = !_mdFitWidthActive;
+            if (_mdFitWidthActive)
+                _mdSavedColumnWidth = _recentFiles.State.Markdown?.MaxContentWidth ?? 820;
+            RenderCurrentMarkdown();
+            return;
+        }
+        PdfCanvas.FitWidth();
+    }
+    private void FitPage_Click(object sender, RoutedEventArgs e) => PdfCanvas.FitPage();
+
+    private void TwoPageModeToggle_Click(object sender, RoutedEventArgs e)
+    {
+        PdfCanvas.SetTwoPageMode(TwoPageModeToggle.IsChecked == true);
+    }
+
+    private void RotateRight_Click(object sender, RoutedEventArgs e)
+    {
+        PdfCanvas.RotateBy(90);
+        RefreshThumbnailImages();
+    }
+
+    private void DarkReadingToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isMarkdownOpen)
+        {
+            bool wantDark = DarkReadingToggle.IsChecked == true;
+            string nextThemeId = wantDark ? _lastDarkMdThemeId : "builtin:paper-light";
+            ApplyMarkdownThemeSelection(_mdStyles.ResolveTheme(nextThemeId));
+            return;
+        }
+
+        bool invert = DarkReadingToggle.IsChecked == true;
+        PdfCanvas.SetInvertColors(invert);
+        _recentFiles.State.DarkReadingMode = invert;
+        _recentFiles.Save();
+        RefreshThumbnailImages();
+    }
+
+    private void ToggleFullscreen()
+    {
+        if (_isTogglingFullscreen) return;
+        _isTogglingFullscreen = true;
+        try
+        {
+            if (!_isFullscreen)
+            {
+                _savedWindowStateBeforeFullscreen = WindowState;
+                _savedBoundsBeforeFullscreen = WindowState == WindowState.Normal
+                    ? new Rect(Left, Top, Width, Height)
+                    : RestoreBounds;
+                _savedSidebarBeforeFullscreen = SidebarPanel.Visibility == Visibility.Visible;
+
+                _isFullscreen = true;
+                DarkSettingsPopup.IsOpen = false;
+                TitleBarBorder.Visibility = Visibility.Collapsed;
+                TitleBarRow.Height = new GridLength(0);
+                SetSidebarVisible(false);
+
+                // Detach custom chrome resize/caption hit regions so true fullscreen covers the taskbar deterministically.
+                AppWindowChrome.CaptionHeight = 0;
+                AppWindowChrome.ResizeBorderThickness = new Thickness(0);
+                ResizeMode = ResizeMode.NoResize;
+
+                // WPF's Maximized state sizes borderless windows to the work area, which
+                // leaves the taskbar visible. Use the full monitor bounds instead.
+                WindowState = WindowState.Normal;
+                var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                var monitor = MonitorFromWindow(hwnd, 2);
+                var monitorInfo = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+                GetMonitorInfo(monitor, ref monitorInfo);
+                var source = PresentationSource.FromVisual(this);
+                var transform = source?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+                var topLeft = transform.Transform(new Point(monitorInfo.Monitor.Left, monitorInfo.Monitor.Top));
+                var bottomRight = transform.Transform(new Point(monitorInfo.Monitor.Right, monitorInfo.Monitor.Bottom));
+                Left = topLeft.X;
+                Top = topLeft.Y;
+                Width = bottomRight.X - topLeft.X;
+                Height = bottomRight.Y - topLeft.Y;
+                UpdateMaximizeBorder();
+            }
+            else
+            {
+                _isFullscreen = false;
+                TitleBarRow.Height = new GridLength(44);
+                TitleBarBorder.Visibility = Visibility.Visible;
+                SetSidebarVisible(_savedSidebarBeforeFullscreen);
+
+                WindowState = WindowState.Normal;
+                ResizeMode = ResizeMode.CanResize;
+                AppWindowChrome.CaptionHeight = 44;
+                AppWindowChrome.ResizeBorderThickness = new Thickness(6);
+
+                if (_savedBoundsBeforeFullscreen.Width > 100 && _savedBoundsBeforeFullscreen.Height > 100)
+                {
+                    Left = _savedBoundsBeforeFullscreen.Left;
+                    Top = _savedBoundsBeforeFullscreen.Top;
+                    Width = _savedBoundsBeforeFullscreen.Width;
+                    Height = _savedBoundsBeforeFullscreen.Height;
+                }
+
+                if (_savedWindowStateBeforeFullscreen == WindowState.Maximized)
+                {
+                    WindowState = WindowState.Maximized;
+                }
+                UpdateMaximizeBorder();
+            }
+        }
+        finally
+        {
+            _isTogglingFullscreen = false;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private struct MonitorInfo
+    {
+        public int Size;
+        public NativeRect Monitor;
+        public NativeRect Work;
+        public uint Flags;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+
+    private void ThumbItem_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ThumbnailItem item })
+        {
+            int filterSig = PdfCanvas.InvertColors ? PdfCanvas.DarkFilter.ComputeSignature() : 0;
+            var key = new PageCacheKey(item.PageIndex, 25, PdfCanvas.RotationDegrees, PdfCanvas.InvertColors, filterSig, RenderTier.Thumbnail);
+            var cached = _cache.TryGetExact(key);
+            if (cached is not null)
+            {
+                item.Image = cached;
+            }
+            else
+            {
+                _cache.RequestThumbnail(item.PageIndex, PdfCanvas.RotationDegrees, PdfCanvas.InvertColors, PdfCanvas.DarkFilter);
+            }
+        }
+    }
+
+    private void RefreshThumbnailImages()
+    {
+        int filterSig = PdfCanvas.InvertColors ? PdfCanvas.DarkFilter.ComputeSignature() : 0;
+        for (int i = 0; i < _thumbnails.Count; i++)
+        {
+            var key = new PageCacheKey(i, 25, PdfCanvas.RotationDegrees, PdfCanvas.InvertColors, filterSig, RenderTier.Thumbnail);
+            _thumbnails[i].Image = _cache.TryGetExact(key);
+            if (_thumbnails[i].Image is null && i < 20)
+            {
+                _cache.RequestThumbnail(i, PdfCanvas.RotationDegrees, PdfCanvas.InvertColors, PdfCanvas.DarkFilter);
+            }
+        }
+    }
+
+    private void ThumbnailList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressThumbSelection) return;
+        if (ThumbnailList.SelectedItem is ThumbnailItem item)
+        {
+            NavigatePdfToPage(item.PageIndex, immediate: true);
+        }
+    }
+
+    private void VerticalScrollBar_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressScrollEvents) return;
+        PdfCanvas.SetScrollPosition(PdfCanvas.ScrollX, e.NewValue, immediate: true);
+    }
+
+    private void HorizontalScrollBar_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressScrollEvents) return;
+        PdfCanvas.SetScrollPosition(e.NewValue, PdfCanvas.ScrollY, immediate: true);
+    }
+
+    #endregion
+
+    #region Inline Search
+
+    private void FindTextBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        bool empty = string.IsNullOrEmpty(FindTextBox.Text);
+        FindPlaceholderText.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        _liveSearchDebounceCts?.Cancel();
+        if (empty)
+        {
+            _liveSearchDebounceCts?.Dispose();
+            _liveSearchDebounceCts = null;
+            CancelSearch();
+            ClearMarkdownSearchHighlights();
+            PdfCanvas.SetSearchHighlight(null);
+            _searchHits.Clear();
+            _mdSearchHits.Clear();
+            _currentHitIndex = -1;
+            FindCountBadge.Text = string.Empty;
+        }
+        else if (!_recentFiles.State.SemanticSearch)
+        {
+            CancelSearch();
+            _liveSearchDebounceCts?.Dispose();
+            _liveSearchDebounceCts = new CancellationTokenSource();
+            _ = ExecuteLiteralSearchAfterDelayAsync(FindTextBox.Text.Trim(), _liveSearchDebounceCts.Token);
+        }
+    }
+
+    private async Task ExecuteLiteralSearchAfterDelayAsync(string query, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(180, cancellationToken);
+            if (!cancellationToken.IsCancellationRequested &&
+                !_recentFiles.State.SemanticSearch &&
+                string.Equals(query, FindTextBox.Text.Trim(), StringComparison.Ordinal))
+                await ExecuteSearchAsync();
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void FindTextBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            int hitCount = _isMarkdownOpen ? _mdSearchHits.Count : _searchHits.Count;
+            if (hitCount > 0 && string.Equals(FindTextBox.Text.Trim(), _lastQuery, StringComparison.OrdinalIgnoreCase))
+            {
+                NavigateHit((Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? -1 : 1);
+            }
+            else
+            {
+                _ = ExecuteSearchAsync();
+            }
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            if (_isMarkdownOpen) MarkdownViewer.Focus(); else PdfCanvas.Focus();
+            e.Handled = true;
+        }
+    }
+
+    private void FindPrev_Click(object sender, RoutedEventArgs e) => NavigateHit(-1);
+    private void FindNext_Click(object sender, RoutedEventArgs e) => NavigateHit(1);
+
+    private async void LoadOllamaModels_Click(object sender, RoutedEventArgs e)
+    {
+        OllamaModelsStatus.Text = "Loading models…";
+        try
+        {
+            string? selected = EmbeddingModelBox.SelectedItem as string;
+            var models = await _ollamaEmbeddings.GetModelsAsync(OllamaEndpointBox.Text);
+            EmbeddingModelBox.ItemsSource = models;
+            if (selected is not null && models.Contains(selected, StringComparer.OrdinalIgnoreCase))
+                EmbeddingModelBox.SelectedItem = models.First(m => string.Equals(m, selected, StringComparison.OrdinalIgnoreCase));
+            OllamaModelsStatus.Text = models.Count == 0
+                ? "No models found. Install one with ollama pull <model>."
+                : $"Choose an installed model ({models.Count} found).";
+        }
+        catch (Exception ex)
+        {
+            OllamaModelsStatus.Text = ex is HttpRequestException
+                ? "Could not reach Ollama. Check the server URL and that Ollama is running."
+                : ex.Message;
+        }
+    }
+
+    private async Task ExecuteSearchAsync()
+    {
+        CancelSearch();
+        if (!_isMarkdownOpen) PdfCanvas.SetSearchHighlight(null);
+        string query = FindTextBox.Text.Trim();
+        _lastQuery = query;
+
+        if (_isMarkdownOpen)
+        {
+            ExecuteMarkdownSearch(query);
+            return;
+        }
+
+        if (!_engine.IsOpen || string.IsNullOrEmpty(query))
+        {
+            FindCountBadge.Text = string.Empty;
+            _searchHits.Clear();
+            _currentHitIndex = -1;
+            return;
+        }
+
+        _searchCts = new CancellationTokenSource();
+        var progress = new Progress<int>(p => FindCountBadge.Text = $"{p}…");
+        EmbeddingProgressPanel.Visibility = Visibility.Collapsed;
+
+        try
+        {
+            FindCountBadge.Text = "…";
+            List<SearchHit> hits;
+            if (_recentFiles.State.SemanticSearch)
+            {
+                if (EmbeddingModelBox.SelectedItem is not string model || string.IsNullOrWhiteSpace(model))
+                {
+                    FindCountBadge.Text = "Choose model";
+                    OllamaModelsStatus.Text = "Load models from Ollama and choose one before searching.";
+                    return;
+                }
+                _recentFiles.State.OllamaEndpoint = OllamaEndpointBox.Text.Trim();
+                _recentFiles.State.EmbeddingModel = model;
+                _recentFiles.Save();
+                FindCountBadge.Text = "Embedding…";
+                EmbeddingProgressPanel.Visibility = Visibility.Visible;
+                var embeddingProgress = new Progress<EmbeddingProgress>(p =>
+                {
+                    EmbeddingProgressTitle.Text = p.Stage;
+                    EmbeddingProgressText.Text = p.Message;
+                    EmbeddingProgressBar.IsIndeterminate = p.Total <= 0;
+                    if (p.Total > 0)
+                    {
+                        EmbeddingProgressBar.Maximum = p.Total;
+                        EmbeddingProgressBar.Value = Math.Min(p.Completed, p.Total);
+                    }
+                });
+                hits = await _ollamaEmbeddings.SearchAsync(_engine, query, OllamaEndpointBox.Text, model, _searchCts.Token, embeddingProgress);
+            }
+            else hits = await _engine.SearchAsync(query, _searchCts.Token, progress);
+
+            _searchHits = hits;
+            if (hits.Count == 0)
+            {
+                _currentHitIndex = -1;
+                PdfCanvas.SetSearchHighlight(null);
+                FindCountBadge.Text = "0";
+                return;
+            }
+
+            int firstIdx = hits.FindIndex(h => h.PageIndex >= PdfCanvas.CurrentPageIndex);
+            _currentHitIndex = firstIdx >= 0 ? firstIdx : 0;
+            ShowCurrentHit();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            FindCountBadge.Text = ex is HttpRequestException
+                ? "Ollama unavailable"
+                : ex.Message.Length > 38 ? ex.Message[..38] + "…" : ex.Message;
+        }
+        finally
+        {
+            EmbeddingProgressPanel.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void ExecuteMarkdownSearch(string query)
+    {
+        ClearMarkdownSearchHighlights();
+        _mdSearchHits.Clear();
+        _currentHitIndex = -1;
+
+        if (string.IsNullOrEmpty(query) || MarkdownViewer.Document is null)
+        {
+            FindCountBadge.Text = string.Empty;
+            return;
+        }
+
+        var highlightBrush = new SolidColorBrush(Color.FromArgb(110, 154, 180, 214));
+        var ptr = MarkdownViewer.Document.ContentStart;
+        while (ptr is not null)
+        {
+            if (ptr.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
+            {
+                string text = ptr.GetTextInRun(LogicalDirection.Forward);
+                int idx = 0;
+                while ((idx = text.IndexOf(query, idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+                {
+                    var start = ptr.GetPositionAtOffset(idx);
+                    var end = start?.GetPositionAtOffset(query.Length);
+                    if (start is not null && end is not null)
+                    {
+                        var range = new TextRange(start, end);
+                        range.ApplyPropertyValue(TextElement.BackgroundProperty, highlightBrush);
+                        _mdSearchHits.Add(range);
+                    }
+                    idx += Math.Max(1, query.Length);
+                }
+            }
+            ptr = ptr.GetNextContextPosition(LogicalDirection.Forward);
+        }
+
+        if (_mdSearchHits.Count == 0)
+        {
+            FindCountBadge.Text = "0";
+            return;
+        }
+
+        _currentHitIndex = 0;
+        ShowCurrentMarkdownHit();
+    }
+
+    private void ClearMarkdownSearchHighlights()
+    {
+        foreach (var range in _mdSearchHits)
+        {
+            try { range.ApplyPropertyValue(TextElement.BackgroundProperty, null); }
+            catch { /* Ignore invalidated pointers after re-render. */ }
+        }
+    }
+
+    private void ShowCurrentMarkdownHit()
+    {
+        if (_currentHitIndex < 0 || _currentHitIndex >= _mdSearchHits.Count) return;
+        FindCountBadge.Text = $"{_currentHitIndex + 1}/{_mdSearchHits.Count}";
+        var active = _mdSearchHits[_currentHitIndex];
+        try
+        {
+            (active.Start.Parent as FrameworkContentElement)?.BringIntoView();
+        }
+        catch { }
+    }
+
+    private void NavigateHit(int delta)
+    {
+        if (_isMarkdownOpen)
+        {
+            if (_mdSearchHits.Count == 0) return;
+            _currentHitIndex = (_currentHitIndex + delta + _mdSearchHits.Count) % _mdSearchHits.Count;
+            ShowCurrentMarkdownHit();
+            return;
+        }
+
+        if (_searchHits.Count == 0) return;
+        _currentHitIndex = (_currentHitIndex + delta + _searchHits.Count) % _searchHits.Count;
+        ShowCurrentHit();
+    }
+
+    private void ShowCurrentHit()
+    {
+        if (_currentHitIndex < 0 || _currentHitIndex >= _searchHits.Count) return;
+        var hit = _searchHits[_currentHitIndex];
+        FindCountBadge.Text = $"{_currentHitIndex + 1}/{_searchHits.Count}";
+        FindCountBadge.ToolTip = _recentFiles.State.SemanticSearch
+            ? "Top passages ranked by meaning and matching terms. The rank is not a confidence score."
+            : "Current match / total matches";
+        FindTextBox.ToolTip = $"Page {hit.PageIndex + 1}: …{hit.Snippet}…";
+        PdfCanvas.SetSearchHighlight(hit);
+        NavigatePdfToPage(hit.PageIndex, immediate: false);
+    }
+
+    private void CloseFind_Click(object sender, RoutedEventArgs e)
+    {
+        FindOverlay.Visibility = Visibility.Collapsed;
+        if (_isMarkdownOpen) MarkdownViewer.Focus(); else PdfCanvas.Focus();
+    }
+
+    private void ToggleSearchMode_Click(object sender, RoutedEventArgs e)
+    {
+        bool semantic = !_recentFiles.State.SemanticSearch;
+        _recentFiles.State.SemanticSearch = semantic;
+        ApplySearchModeVisual(semantic);
+        SemanticSettingsPanel.Visibility = semantic ? Visibility.Visible : Visibility.Collapsed;
+        _recentFiles.Save();
+        FindCountBadge.Text = string.Empty;
+        _lastQuery = string.Empty;
+        if (!string.IsNullOrWhiteSpace(FindTextBox.Text)) _ = ExecuteSearchAsync();
+    }
+
+    private void ApplySearchModeVisual(bool semantic)
+    {
+        SearchModeIcon.Text = semantic ? "✳" : "Aa";
+        SearchModeTint.Opacity = semantic ? 0.22 : 0;
+        if (semantic) SearchModeIcon.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+        else SearchModeIcon.ClearValue(TextBlock.ForegroundProperty);
+        SearchModeButton.ToolTip = semantic
+            ? "Semantic search (by meaning). Click for literal search"
+            : "Literal search. Click for semantic search";
+    }
+
+    private void CancelSearch()
+    {
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+        _searchCts = null;
+    }
+
+    #endregion
+
+    #region Document Chat
+
+    private sealed class ChatSession
+    {
+        public ObservableCollection<ChatMessageItem> Messages { get; } = new();
+    }
+
+    private void ChatToggleButton_Click(object sender, RoutedEventArgs e)
+    {
+        SetChatPanelVisible(ChatToggleButton.IsChecked == true);
+    }
+
+    private void CloseChat_Click(object sender, RoutedEventArgs e) => SetChatPanelVisible(false);
+
+    private void ChatSettingsToggle_Click(object sender, RoutedEventArgs e)
+    {
+        ChatSetupPanel.Visibility = ChatSettingsToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ChatSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        if (ChatPanel.Visibility == Visibility.Visible && ChatColumn.Width.IsAbsolute && ChatColumn.Width.Value > 0)
+        {
+            _recentFiles.State.ChatPanelWidth = Math.Clamp(ChatColumn.Width.Value, 300, 600);
+            _recentFiles.Save();
+        }
+    }
+
+    private void SetChatPanelVisible(bool visible, bool save = true, bool focusInput = true)
+    {
+        if (ChatToggleButton.IsChecked != visible) ChatToggleButton.IsChecked = visible;
+        ChatPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        ChatSplitter.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        ChatColumn.Width = visible
+            ? new GridLength(Math.Clamp(_recentFiles.State.ChatPanelWidth, 300, 600))
+            : new GridLength(0);
+
+        if (save)
+        {
+            _recentFiles.State.ChatPanelVisible = visible;
+            _recentFiles.Save();
+        }
+
+        if (visible)
+        {
+            UpdateChatForDocument();
+            _ = EnsureChatModelsLoadedAsync();
+            if (focusInput) ChatInputBox.Focus();
+        }
+        else
+        {
+            CancelChat();
+        }
+    }
+
+    private void EnterChatDocument(string filePath, bool isMarkdown)
+    {
+        _chatDocumentPath = filePath;
+        _chatDocumentIsMarkdown = isMarkdown;
+
+        if (!_chatSessions.TryGetValue(filePath, out var session))
+        {
+            session = new ChatSession();
+            var created = session;
+            created.Messages.CollectionChanged += (_, _) =>
+            {
+                if (ReferenceEquals(created, _activeChatSession))
+                {
+                    UpdateChatEmptyState();
+                    UpdateChatComposerState();
+                }
+            };
+            _chatSessions[filePath] = session;
+        }
+
+        _activeChatSession = session;
+        ChatMessagesList.ItemsSource = session.Messages;
+        ChatDocumentNameText.Text = Path.GetFileName(filePath);
+        if (ChatPanel.Visibility == Visibility.Visible) _ = EnsureChatModelsLoadedAsync();
+        UpdateChatEmptyState();
+        UpdateChatComposerState();
+    }
+
+    private void UpdateChatForDocument()
+    {
+        if (!HasActiveDocument)
+        {
+            _chatDocumentPath = null;
+            _activeChatSession = null;
+            ChatMessagesList.ItemsSource = null;
+            ChatDocumentNameText.Text = "No document open";
+        }
+        else
+        {
+            string? path = _isMarkdownOpen ? _currentMarkdownPath : _engine.FilePath;
+            if (path is not null &&
+                (!string.Equals(_chatDocumentPath, path, StringComparison.OrdinalIgnoreCase) || _activeChatSession is null))
+            {
+                EnterChatDocument(path, _isMarkdownOpen);
+            }
+        }
+        UpdateChatEmptyState();
+        UpdateChatComposerState();
+    }
+
+    private void UpdateChatEmptyState()
+    {
+        bool hasMessages = _activeChatSession is { Messages.Count: > 0 };
+        ChatEmptyState.Visibility = hasMessages ? Visibility.Collapsed : Visibility.Visible;
+        ChatMessagesList.Visibility = hasMessages ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!HasActiveDocument)
+        {
+            ChatEmptyTitle.Text = "Open a document to start chatting";
+            ChatEmptySubtitle.Text = "Chat works with PDF and Markdown files. Open one from the toolbar or drop it on the window.";
+        }
+        else
+        {
+            ChatEmptyTitle.Text = "Ask this document anything";
+            ChatEmptySubtitle.Text = _chatDocumentIsMarkdown
+                ? "Answers are grounded in this Markdown file using local Ollama embeddings. Nothing leaves your machine."
+                : "Answers are grounded in the PDF's text using local Ollama embeddings. Nothing leaves your machine.";
+        }
+    }
+
+    private void UpdateChatComposerState()
+    {
+        if (ChatSendButton is null) return;
+
+        bool hasDocument = HasActiveDocument;
+        bool canSend = hasDocument && !_chatBusy && !string.IsNullOrWhiteSpace(ChatInputBox.Text);
+        ChatInputBox.IsEnabled = hasDocument && !_chatBusy;
+        ChatSendButton.IsEnabled = canSend;
+        ChatSendButton.Opacity = canSend ? 1.0 : 0.4;
+        ChatStopButton.Visibility = _chatBusy ? Visibility.Visible : Visibility.Collapsed;
+        ChatClearButton.IsEnabled = _activeChatSession is { Messages.Count: > 0 };
+
+        ChatPlaceholderText.Text = !hasDocument
+            ? "Open a document to ask questions…"
+            : _chatBusy ? "Snappy is answering…" : "Ask a question about this document…";
+        ChatPlaceholderText.Visibility = string.IsNullOrEmpty(ChatInputBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+
+        ChatComposerHint.Text = _chatBusy
+            ? "Snappy is searching the document and writing an answer…"
+            : "Enter to send · Shift+Enter for a new line";
+    }
+
+    private async Task EnsureChatModelsLoadedAsync(bool force = false)
+    {
+        if (_chatModelsLoading || (_chatModelsLoaded && !force)) return;
+        _chatModelsLoading = true;
+        ChatModelsStatus.Text = "Loading models…";
+        try
+        {
+            var models = await _ollamaChat.GetModelsAsync(ChatEndpointBox.Text);
+            PopulateChatModelLists(models);
+            _chatModelsLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            _chatModelsLoaded = false;
+            ChatModelsStatus.Text = ex is HttpRequestException
+                ? "Could not reach Ollama. Check the server URL and that Ollama is running."
+                : ex.Message;
+        }
+        finally
+        {
+            _chatModelsLoading = false;
+        }
+    }
+
+    private void PopulateChatModelLists(IReadOnlyList<string> models)
+    {
+        string? selectedChat = ChatModelBox.SelectedItem as string ?? _recentFiles.State.ChatModel;
+        string? selectedEmbedding = ChatEmbeddingModelBox.SelectedItem as string
+            ?? (!string.IsNullOrWhiteSpace(_recentFiles.State.ChatEmbeddingModel)
+                ? _recentFiles.State.ChatEmbeddingModel
+                : _recentFiles.State.EmbeddingModel);
+
+        var chatModels = models.Where(model => !LooksLikeEmbeddingModel(model)).ToList();
+        if (chatModels.Count == 0) chatModels = models.ToList();
+
+        ChatModelBox.ItemsSource = chatModels;
+        ChatEmbeddingModelBox.ItemsSource = models;
+
+        if (!string.IsNullOrWhiteSpace(selectedChat))
+        {
+            var match = chatModels.FirstOrDefault(model => string.Equals(model, selectedChat, StringComparison.OrdinalIgnoreCase));
+            if (match is not null) ChatModelBox.SelectedItem = match;
+        }
+        if (ChatModelBox.SelectedItem is null && chatModels.Count > 0) ChatModelBox.SelectedIndex = 0;
+
+        if (!string.IsNullOrWhiteSpace(selectedEmbedding))
+        {
+            var match = models.FirstOrDefault(model => string.Equals(model, selectedEmbedding, StringComparison.OrdinalIgnoreCase));
+            if (match is not null) ChatEmbeddingModelBox.SelectedItem = match;
+        }
+        if (ChatEmbeddingModelBox.SelectedItem is null && models.Count > 0)
+            ChatEmbeddingModelBox.SelectedItem = models.FirstOrDefault(LooksLikeEmbeddingModel) ?? models[0];
+
+        ChatModelsStatus.Text = models.Count == 0
+            ? "No models found. Install one with ollama pull <model>."
+            : $"{chatModels.Count} chat model{(chatModels.Count == 1 ? string.Empty : "s")} available · {models.Count} installed. Pick a chat model and an index model.";
+    }
+
+    private static bool LooksLikeEmbeddingModel(string name)
+    {
+        string lower = name.ToLowerInvariant();
+        return lower.Contains("embed") || lower.Contains("bge") || lower.Contains("nomic") ||
+               lower.Contains("mxbai") || lower.Contains("minilm") || lower.Contains("snowflake") ||
+               lower.Contains("gte-") || lower.StartsWith("e5") || lower.Contains("/e5");
+    }
+
+    private async void LoadChatModels_Click(object sender, RoutedEventArgs e)
+    {
+        _chatModelsLoaded = false;
+        await EnsureChatModelsLoadedAsync(force: true);
+    }
+
+    private void ChatInput_TextChanged(object sender, TextChangedEventArgs e) => UpdateChatComposerState();
+
+    private void ChatInputBox_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
+        {
+            e.Handled = true;
+            _ = SendChatMessageAsync();
+        }
+        else if (e.Key == Key.Escape)
+        {
+            if (_isMarkdownOpen) MarkdownViewer.Focus(); else PdfCanvas.Focus();
+            e.Handled = true;
+        }
+    }
+
+    private void ClearChat_Click(object sender, RoutedEventArgs e)
+    {
+        CancelChat();
+        _activeChatSession?.Messages.Clear();
+        UpdateChatComposerState();
+    }
+
+    private void StopChat_Click(object sender, RoutedEventArgs e) => CancelChat();
+
+    private void ChatSuggestion_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string prompt })
+        {
+            ChatInputBox.Text = prompt;
+            _ = SendChatMessageAsync();
+        }
+    }
+
+    private void ChatSource_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: int pageIndex }) return;
+        if (_chatDocumentIsMarkdown) return;
+        if (_engine.IsOpen && !_isMarkdownOpen)
+            NavigatePdfToPage(pageIndex, immediate: false);
+    }
+
+    private void ShowChatSetupPanel()
+    {
+        ChatSetupPanel.Visibility = Visibility.Visible;
+        ChatSettingsToggle.IsChecked = true;
+    }
+
+    private bool TryValidateChatSettings(out string endpoint, out string chatModel, out string embeddingModel)
+    {
+        endpoint = ChatEndpointBox.Text.Trim();
+        chatModel = ChatModelBox.SelectedItem as string ?? _recentFiles.State.ChatModel;
+        embeddingModel = ChatEmbeddingModelBox.SelectedItem as string ?? _recentFiles.State.ChatEmbeddingModel;
+
+        if (!HasActiveDocument)
+        {
+            ChatModelsStatus.Text = "Open a PDF or Markdown file first.";
+            return false;
+        }
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out _))
+        {
+            ChatModelsStatus.Text = "Enter a valid Ollama URL.";
+            ShowChatSetupPanel();
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(chatModel))
+        {
+            ChatModelsStatus.Text = "Choose a chat model, or click Load to fetch installed models.";
+            ShowChatSetupPanel();
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(embeddingModel))
+        {
+            ChatModelsStatus.Text = "Choose an embedding model to index the document for retrieval.";
+            ShowChatSetupPanel();
+            return false;
+        }
+        return true;
+    }
+
+    private async void SendChat_Click(object sender, RoutedEventArgs e) => await SendChatMessageAsync();
+
+    private async Task SendChatMessageAsync()
+    {
+        if (_chatBusy || !HasActiveDocument || _activeChatSession is null) return;
+        string question = ChatInputBox.Text.Trim();
+        if (question.Length == 0) return;
+
+        if (!TryValidateChatSettings(out string endpoint, out string chatModel, out string embeddingModel)) return;
+
+        _recentFiles.State.OllamaEndpoint = endpoint;
+        _recentFiles.State.ChatModel = chatModel;
+        _recentFiles.State.ChatEmbeddingModel = embeddingModel;
+        _recentFiles.Save();
+        if (!string.Equals(OllamaEndpointBox.Text, endpoint, StringComparison.Ordinal)) OllamaEndpointBox.Text = endpoint;
+
+        // Snapshot prior turns before adding this question so the prompt does not duplicate it.
+        var history = _activeChatSession.Messages
+            .Where(message => !message.IsError && !message.IsStreaming && !string.IsNullOrWhiteSpace(message.Text))
+            .TakeLast(8)
+            .Select(message => (message.IsUser, Text: message.Text))
+            .ToList();
+
+        var userMessage = new ChatMessageItem(isUser: true) { Text = question };
+        _activeChatSession.Messages.Add(userMessage);
+        var assistant = new ChatMessageItem(isUser: false)
+        {
+            Text = "Looking through the document…",
+            IsStreaming = true
+        };
+        _activeChatSession.Messages.Add(assistant);
+
+        ChatInputBox.Clear();
+        ChatSetupPanel.Visibility = Visibility.Collapsed;
+        ChatSettingsToggle.IsChecked = false;
+        UpdateChatEmptyState();
+
+        _chatBusy = true;
+        _chatCts = new CancellationTokenSource();
+        var token = _chatCts.Token;
+        UpdateChatComposerState();
+        StartChatScrollTimer();
+        ScrollChatToEnd();
+
+        var answer = new StringBuilder();
+        try
+        {
+            IDocumentTextSource source = _chatDocumentIsMarkdown && _currentMarkdownPath is not null
+                ? new MarkdownDocumentSource(_currentMarkdownPath, _currentMarkdownText)
+                : _engine;
+
+            var progress = new Progress<EmbeddingProgress>(update =>
+            {
+                if (!_chatBusy || token.IsCancellationRequested) return;
+                ChatIndexProgressPanel.Visibility = Visibility.Visible;
+                ChatIndexProgressTitle.Text = update.Stage;
+                ChatIndexProgressText.Text = update.Message;
+                ChatIndexProgressBar.IsIndeterminate = update.Total <= 0;
+                if (update.Total > 0)
+                {
+                    ChatIndexProgressBar.Maximum = update.Total;
+                    ChatIndexProgressBar.Value = Math.Min(update.Completed, update.Total);
+                }
+            });
+
+            var passages = await _ollamaEmbeddings.RetrievePassagesAsync(
+                source, question, endpoint, embeddingModel, ChatPassagesToRetrieve, token, progress);
+            ChatIndexProgressPanel.Visibility = Visibility.Collapsed;
+            token.ThrowIfCancellationRequested();
+
+            if (passages.Count == 0)
+            {
+                assistant.Text = "I couldn't find any selectable text in this document to chat about. If this is a scanned PDF, try one with a text layer.";
+                return;
+            }
+
+            var seenPages = new HashSet<int>();
+            foreach (var passage in passages)
+            {
+                if (!seenPages.Add(passage.PageIndex)) continue;
+                string label = _chatDocumentIsMarkdown ? "Document" : $"p. {passage.PageIndex + 1}";
+                assistant.Sources.Add(new ChatSourceItem(passage.PageIndex, label, BuildPassageTooltip(passage)));
+            }
+            assistant.NotifySourcesChanged();
+
+            var messages = BuildChatPrompt(question, passages, history);
+            assistant.Text = "Writing an answer…";
+            await foreach (string delta in _ollamaChat.StreamChatAsync(endpoint, chatModel, messages, token))
+            {
+                answer.Append(delta);
+                assistant.Text = answer.ToString();
+            }
+            if (answer.Length == 0)
+                assistant.Text = "The model returned an empty answer. Try rephrasing your question.";
+        }
+        catch (OperationCanceledException)
+        {
+            assistant.Text = answer.Length == 0
+                ? "Stopped before answering."
+                : answer.ToString().TrimEnd() + "\n\n… stopped";
+        }
+        catch (Exception ex)
+        {
+            assistant.IsError = true;
+            assistant.Text = ex switch
+            {
+                HttpRequestException { StatusCode: { } status } =>
+                    $"Ollama returned HTTP {(int)status}. Check that the selected chat and embedding models are installed.",
+                HttpRequestException =>
+                    "Could not reach Ollama. Check that it is running and that the server URL is correct.",
+                _ => ex.Message
+            };
+        }
+        finally
+        {
+            assistant.IsStreaming = false;
+            _chatBusy = false;
+            _chatCts?.Dispose();
+            _chatCts = null;
+            ChatIndexProgressPanel.Visibility = Visibility.Collapsed;
+            StopChatScrollTimer();
+            UpdateChatComposerState();
+            UpdateChatEmptyState();
+            ScrollChatToEnd();
+        }
+    }
+
+    private List<OllamaChatMessage> BuildChatPrompt(
+        string question,
+        IReadOnlyList<DocumentPassage> passages,
+        IReadOnlyList<(bool IsUser, string Text)> history)
+    {
+        string title = Path.GetFileNameWithoutExtension(_chatDocumentPath ?? "document");
+        string citationInstruction = _chatDocumentIsMarkdown
+            ? "Mention the relevant section title when it helps."
+            : "Cite the page number in square brackets like [p. 3] after statements that rely on an excerpt.";
+
+        var messages = new List<OllamaChatMessage>
+        {
+            new("system",
+                $"You are Snappy, a friendly document assistant. Answer the user's questions about \"{title}\" using only the excerpts provided. " +
+                citationInstruction +
+                " If the excerpts do not contain the answer, say you could not find it in the document instead of guessing. " +
+                "Be concise, clear, and well organized; short paragraphs and bullet points are welcome.")
+        };
+
+        var context = new StringBuilder();
+        const int maxContextChars = 9000;
+        int remaining = maxContextChars;
+        for (int i = 0; i < passages.Count && remaining > 40; i++)
+        {
+            var passage = passages[i];
+            string text = passage.Text.Length <= remaining ? passage.Text : passage.Text[..remaining];
+            remaining -= text.Length;
+            if (_chatDocumentIsMarkdown) context.Append("[Excerpt ").Append(i + 1).Append("] ");
+            else context.Append("[Page ").Append(passage.PageIndex + 1).Append("] ");
+            if (!string.IsNullOrWhiteSpace(passage.Title)) context.Append(passage.Title).Append(" — ");
+            context.AppendLine(text);
+            context.AppendLine();
+        }
+        if (context.Length > 0)
+            messages.Add(new("system", "Document excerpts (ordered by relevance):\n\n" + context.ToString().TrimEnd()));
+
+        foreach (var turn in history)
+            messages.Add(new(turn.IsUser ? "user" : "assistant", turn.Text));
+        messages.Add(new("user", question));
+        return messages;
+    }
+
+    private static string BuildPassageTooltip(DocumentPassage passage)
+    {
+        string snippet = string.Join(' ', passage.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (snippet.Length > 180) snippet = snippet[..180] + "…";
+        return string.IsNullOrWhiteSpace(passage.Title) ? snippet : $"{passage.Title}\n{snippet}";
+    }
+
+    private void StartChatScrollTimer()
+    {
+        if (!_chatScrollTimer.IsEnabled) _chatScrollTimer.Start();
+    }
+
+    private void StopChatScrollTimer() => _chatScrollTimer.Stop();
+
+    private void ScrollChatToEnd()
+    {
+        int count = ChatMessagesList.Items.Count;
+        if (count > 0) ChatMessagesList.ScrollIntoView(ChatMessagesList.Items[count - 1]);
+    }
+
+    private void CancelChat()
+    {
+        try { _chatCts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    #endregion
+
+    #region Drag & Drop + Keyboard Shortcuts
+
+    private void Window_DragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void Window_Drop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+        {
+            var doc = files.FirstOrDefault(f => f.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) || IsMarkdownFile(f)) ?? files[0];
+            OpenDocument(doc);
+        }
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        bool typingInBox = Keyboard.FocusedElement is TextBox;
+        var mods = Keyboard.Modifiers;
+
+        // Like browsers: any keyboard input hands control back to the keyboard/normal UI.
+        if (_mdMiddleAutoScrolling) StopMarkdownMiddleAutoScroll();
+        if (PdfCanvas.IsMiddleAutoScrolling) PdfCanvas.StopMiddleAutoScroll();
+
+        if (e.Key == Key.F11)
+        {
+            ToggleFullscreen();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Escape)
+        {
+            if (FindOverlay.Visibility == Visibility.Visible)
+            {
+                CloseFind_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+            else if (SettingsOverlay.Visibility == Visibility.Visible)
+            {
+                CloseSettingsPage_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+            else if (ChatPanel.Visibility == Visibility.Visible && Keyboard.FocusedElement is not TextBox)
+            {
+                SetChatPanelVisible(false);
+                e.Handled = true;
+            }
+            else if (DarkSettingsPopup.IsOpen)
+            {
+                DarkSettingsPopup.IsOpen = false;
+                e.Handled = true;
+            }
+            else if (_mdAutoScrolling)
+            {
+                SetMarkdownAutoScroll(false);
+                e.Handled = true;
+            }
+            else if (PdfCanvas.IsAutoScrolling)
+            {
+                PdfCanvas.SetAutoScroll(false);
+                e.Handled = true;
+            }
+            else if (_isFullscreen)
+            {
+                ToggleFullscreen();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if ((mods & ModifierKeys.Control) != 0)
+        {
+            switch (e.Key)
+            {
+                case Key.O: OpenButton_Click(this, new RoutedEventArgs()); e.Handled = true; return;
+                case Key.F:
+                    if (HasActiveDocument)
+                    {
+                        FindOverlay.Visibility = Visibility.Visible;
+                        FindTextBox.Focus();
+                        FindTextBox.SelectAll();
+                    }
+                    e.Handled = true;
+                    return;
+                case Key.OemComma:
+                    if ((mods & ModifierKeys.Shift) != 0)
+                    {
+                        OpenSettingsPage();
+                    }
+                    else if (HasActiveDocument)
+                    {
+                        DarkSettingsToggle.IsChecked = !DarkSettingsPopup.IsOpen;
+                        DarkSettingsPopup.IsOpen = !DarkSettingsPopup.IsOpen;
+                    }
+                    e.Handled = true;
+                    return;
+                case Key.C:
+                    if ((mods & ModifierKeys.Shift) != 0)
+                    {
+                        if (HasActiveDocument) SetChatPanelVisible(ChatPanel.Visibility != Visibility.Visible);
+                        e.Handled = true;
+                        return;
+                    }
+                    if (!typingInBox && !_isMarkdownOpen && PdfCanvas.CopySelectionToClipboard())
+                    {
+                        e.Handled = true;
+                    }
+                    return;
+                case Key.A:
+                    if (!typingInBox && !_isMarkdownOpen)
+                    {
+                        PdfCanvas.SelectAllOnCurrentPage();
+                        e.Handled = true;
+                    }
+                    return;
+                case Key.B:
+                    if (HasActiveDocument) ToggleSidebar();
+                    e.Handled = true;
+                    return;
+                case Key.D:
+                    DarkReadingToggle.IsChecked = !(DarkReadingToggle.IsChecked == true);
+                    DarkReadingToggle_Click(this, new RoutedEventArgs());
+                    e.Handled = true;
+                    return;
+                case Key.R:
+                    if (!_isMarkdownOpen) { PdfCanvas.RotateBy((mods & ModifierKeys.Shift) != 0 ? -90 : 90); RefreshThumbnailImages(); }
+                    e.Handled = true;
+                    return;
+                case Key.D0:
+                case Key.NumPad0:
+                    if (_isMarkdownOpen) SetMarkdownZoom(100.0); else PdfCanvas.SetZoom(1.0, notifyFitInvalidated: true);
+                    e.Handled = true;
+                    return;
+                case Key.D1:
+                case Key.NumPad1:
+                    FitWidth_Click(this, new RoutedEventArgs());
+                    e.Handled = true;
+                    return;
+                case Key.D2:
+                case Key.NumPad2:
+                    if (!_isMarkdownOpen) PdfCanvas.FitPage();
+                    e.Handled = true;
+                    return;
+                case Key.OemPlus:
+                case Key.Add:
+                    ZoomIn_Click(this, new RoutedEventArgs());
+                    e.Handled = true;
+                    return;
+                case Key.OemMinus:
+                case Key.Subtract:
+                    ZoomOut_Click(this, new RoutedEventArgs());
+                    e.Handled = true;
+                    return;
+            }
+        }
+
+        if (typingInBox) return;
+
+        double keyStep = _recentFiles.State.Reader?.KeyboardStepPx ?? 96;
+        switch (e.Key)
+        {
+            case Key.A:
+                if (_isMarkdownOpen) SetMarkdownAutoScroll(!_mdAutoScrolling);
+                else PdfCanvas.ToggleAutoScroll();
+                e.Handled = true;
+                break;
+            case Key.Space:
+                if (!_isMarkdownOpen) PdfCanvas.SetSpacePanActive(true);
+                break;
+            case Key.G:
+                if (!_isMarkdownOpen)
+                {
+                    PageInputBox.Focus();
+                    PageInputBox.SelectAll();
+                    e.Handled = true;
+                }
+                break;
+            case Key.PageDown:
+                if (_isMarkdownOpen) ScrollMarkdownBy(MarkdownViewer.ActualHeight * 0.85, smooth: true);
+                else PdfCanvas.ScrollBy(0, PdfCanvas.ActualHeight * 0.85, smooth: true);
+                e.Handled = true;
+                break;
+            case Key.PageUp:
+                if (_isMarkdownOpen) ScrollMarkdownBy(-MarkdownViewer.ActualHeight * 0.85, smooth: true);
+                else PdfCanvas.ScrollBy(0, -PdfCanvas.ActualHeight * 0.85, smooth: true);
+                e.Handled = true;
+                break;
+            case Key.Down:
+                if (_isMarkdownOpen) ScrollMarkdownBy(keyStep, smooth: true);
+                else PdfCanvas.ScrollBy(0, keyStep, smooth: true);
+                e.Handled = true;
+                break;
+            case Key.Up:
+                if (_isMarkdownOpen) ScrollMarkdownBy(-keyStep, smooth: true);
+                else PdfCanvas.ScrollBy(0, -keyStep, smooth: true);
+                e.Handled = true;
+                break;
+            case Key.Home:
+                if (_isMarkdownOpen) { StopMarkdownMiddleAutoScroll(); AttachMarkdownScrollViewer(); _mdScrollViewer?.ScrollToHome(); }
+                else NavigatePdfToPage(0, immediate: false);
+                e.Handled = true;
+                break;
+            case Key.End:
+                if (_isMarkdownOpen) { StopMarkdownMiddleAutoScroll(); AttachMarkdownScrollViewer(); _mdScrollViewer?.ScrollToEnd(); }
+                else NavigatePdfToPage(_engine.PageCount - 1, immediate: false);
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void Window_PreviewKeyUp(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Space)
+        {
+            PdfCanvas.SetSpacePanActive(false);
+        }
+    }
+
+    private void Window_Deactivated(object? sender, EventArgs e)
+    {
+        // Don't keep scrolling (with the pointer hidden) after the user switches to another window.
+        StopMarkdownMiddleAutoScroll();
+        PdfCanvas.StopMiddleAutoScroll();
+    }
+
+    private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        SaveCurrentFileProgress();
+        StopMarkdownMiddleAutoScroll();
+        StopMarkdownAutoScroll();
+        StopMarkdownSpring();
+        _mdFrameClock?.Dispose();
+        _mdFrameClock = null;
+        PdfCanvas.ShutdownAnimation();
+        StopPerformanceOverlayMonitoring();
+        CancelSearch();
+        CancelChat();
+        _chatScrollTimer.Stop();
+        _cache.Dispose();
+        _engine.Dispose();
+    }
+
+    #endregion
+
+    #region Performance Overlay
+
+    private void SyncPerformanceOverlayControls()
+    {
+        bool enabled = _recentFiles.State.ShowPerformanceOverlay;
+        SetPerfOverlayCheck.IsChecked = enabled;
+        QuickPerfOverlayCheck.IsChecked = enabled;
+    }
+
+    private void PerfOverlayCheck_Click(object sender, RoutedEventArgs e)
+    {
+        bool enabled = sender is CheckBox check && check.IsChecked == true;
+        _recentFiles.State.ShowPerformanceOverlay = enabled;
+        _recentFiles.Save();
+        SyncPerformanceOverlayControls();
+        ApplyPerformanceOverlay(enabled);
+    }
+
+    private void ApplyPerformanceOverlay(bool enabled)
+    {
+        _perfOverlayEnabled = enabled;
+        PerformanceOverlay.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        UpdatePerformanceOverlayActivity();
+        if (enabled) UpdatePerformanceOverlay();
+    }
+
+    private void UpdatePerformanceOverlayActivity()
+    {
+        if (!IsLoaded) return;
+
+        bool active = _perfOverlayEnabled && WindowState != WindowState.Minimized;
+        if (active == _perfOverlayActive) return;
+        _perfOverlayActive = active;
+
+        if (active)
+        {
+            if (_perfOverlayTimer is null)
+            {
+                _perfOverlayTimer = new DispatcherTimer(DispatcherPriority.Normal)
+                {
+                    Interval = TimeSpan.FromMilliseconds(100)
+                };
+                _perfOverlayTimer.Tick += (_, _) => UpdatePerformanceOverlay();
+            }
+            _frameMonitor.Start();
+            _perfOverlayTimer.Start();
+            UpdatePerformanceOverlay();
+        }
+        else
+        {
+            _perfOverlayTimer?.Stop();
+            _frameMonitor.Stop();
+        }
+    }
+
+    private void UpdatePerformanceOverlay()
+    {
+        if (!_perfOverlayEnabled) return;
+
+        bool vsyncEnabled = _recentFiles.State.Reader?.VSyncEnabled != false;
+        if (_perfVsyncShown != vsyncEnabled)
+        {
+            _perfVsyncShown = vsyncEnabled;
+            PerfVSyncLabel.Text = vsyncEnabled ? "VSYNC ON" : "VSYNC OFF";
+            PerfVSyncLabel.Foreground = (Brush)FindResource(vsyncEnabled ? "TextMutedBrush" : "AccentBrush");
+        }
+
+        // With VSync off, CompositionTarget.Rendering's RenderingTime stays quantized to the
+        // display refresh even though WPF redraws far more often, so the PDF HUD reports the
+        // actual canvas paint cadence from OnRender timestamps instead.
+        bool usePaintStats = !vsyncEnabled && !_isMarkdownOpen && _engine.IsOpen;
+        var frame = usePaintStats ? PdfCanvas.PaintFrameStats : _frameMonitor.GetStats();
+        bool hasFrames = frame.SampleCount > 0;
+        PerfFpsValue.Text = hasFrames ? $"{frame.Fps:0}" : "—";
+        PerfFrameAvgText.Text = hasFrames ? $"{frame.AverageFrameMs:0.0} ms avg" : "— ms avg";
+        PerfFrameMaxText.Text = hasFrames ? $"max {frame.MaxFrameMs:0.0} ms" : "max — ms";
+
+        if (_perfGraphSamples.Length < FrameMetricsMonitor.SampleCapacity)
+            _perfGraphSamples = new double[FrameMetricsMonitor.SampleCapacity];
+        int sampleCount = usePaintStats
+            ? PdfCanvas.CopyRecentPaintSamples(_perfGraphSamples)
+            : _frameMonitor.CopyRecentSamples(_perfGraphSamples);
+        PerfFrameGraph.SetSamples(_perfGraphSamples, sampleCount);
+
+        if (_isMarkdownOpen)
+        {
+            UpdateMarkdownPerformanceOverlay();
+            return;
+        }
+
+        if (_engine.IsOpen)
+        {
+            _perfLastMdTick = 0;
+            PerfModeLabel.Text = "PDF";
+            PerfPdfRows.Visibility = Visibility.Visible;
+            PerfMdRows.Visibility = Visibility.Collapsed;
+            PerfNoDocText.Visibility = Visibility.Collapsed;
+
+            var cache = _cache.GetStats();
+            var raster = _cache.GetRasterStats();
+
+            PerfRenderValue.Text = PdfCanvas.RenderCount > 0
+                ? $"{PdfCanvas.AverageRenderMs:0.00} ms avg · {FormatPageCount(PdfCanvas.LastRenderedPages)}"
+                : "—";
+
+            PerfRasterValue.Text = raster.CompletedRenders > 0
+                ? $"avg {raster.AverageRenderMs:0.0} · last {raster.LastRenderMs:0.0} ms"
+                : "idle";
+
+            PerfCacheValue.Text =
+                $"{cache.CachedPages} pages · {FormatMegabytes(cache.UsedBytes)} / {FormatMegabytes(cache.PageBudgetBytes)}";
+
+            PerfQueueValue.Text =
+                $"{cache.PendingJobs} pending · {(cache.RenderingJobs > 0 ? "busy" : "idle")} · {raster.CompletedRenders} done";
+
+            string scrollState;
+            if (PdfCanvas.IsAutoScrolling || PdfCanvas.IsMiddleAutoScrolling) scrollState = "auto";
+            else if (PdfCanvas.IsPanning) scrollState = "pan";
+            else if (PdfCanvas.IsAnimatingScroll) scrollState = "glide";
+            else scrollState = "idle";
+
+            double velocity = Math.Abs(PdfCanvas.ScrollVelocityY);
+            PerfScrollValue.Text = scrollState is "glide" or "auto"
+                ? $"{scrollState} · {velocity:0} px/s"
+                : scrollState;
+
+            var (firstVisible, lastVisible) = PdfCanvas.VisiblePages;
+            PerfPagesValue.Text = firstVisible == lastVisible
+                ? $"{firstVisible + 1} of {_engine.PageCount}"
+                : $"{firstVisible + 1}–{lastVisible + 1} of {_engine.PageCount}";
+
+            PerfScaleValue.Text = $"{PdfCanvas.Zoom * 100:0}% zoom · {PdfCanvas.RenderScaleBucket}% render";
+            return;
+        }
+
+        _perfLastMdTick = 0;
+        PerfModeLabel.Text = "—";
+        PerfPdfRows.Visibility = Visibility.Collapsed;
+        PerfMdRows.Visibility = Visibility.Collapsed;
+        PerfNoDocText.Visibility = Visibility.Visible;
+    }
+
+    private void UpdateMarkdownPerformanceOverlay()
+    {
+        PerfModeLabel.Text = "MD";
+        PerfPdfRows.Visibility = Visibility.Collapsed;
+        PerfMdRows.Visibility = Visibility.Visible;
+        PerfNoDocText.Visibility = Visibility.Collapsed;
+
+        if (_mdScrollViewer is null) AttachMarkdownScrollViewer();
+
+        long now = Stopwatch.GetTimestamp();
+        double offset = _mdScrollViewer?.VerticalOffset ?? 0;
+        double velocity = 0;
+        if (_perfLastMdTick != 0)
+        {
+            double dt = Stopwatch.GetElapsedTime(_perfLastMdTick, now).TotalSeconds;
+            if (dt > 0.001) velocity = Math.Abs(offset - _perfLastMdOffset) / dt;
+        }
+        _perfLastMdTick = now;
+        _perfLastMdOffset = offset;
+
+        string scrollState = _mdAutoScrolling || _mdMiddleAutoScrolling ? "auto" : _mdSpringActive ? "glide" : "idle";
+        PerfMdScrollValue.Text = scrollState is "glide" or "auto"
+            ? $"{scrollState} · {velocity:0} px/s"
+            : scrollState;
+
+        if (_mdScrollViewer is not null)
+        {
+            PerfMdOffsetValue.Text = $"{offset:0} / {_mdScrollViewer.ScrollableHeight:0} px";
+            PerfMdViewValue.Text =
+                $"{_mdScrollViewer.ViewportWidth:0}×{_mdScrollViewer.ViewportHeight:0} · zoom {(int)Math.Round(MarkdownViewer.Zoom)}%";
+        }
+        else
+        {
+            PerfMdOffsetValue.Text = "—";
+            PerfMdViewValue.Text = $"zoom {(int)Math.Round(MarkdownViewer.Zoom)}%";
+        }
+    }
+
+    private static string FormatPageCount(int pages) => pages == 1 ? "1 page" : $"{pages} pages";
+
+    private static string FormatMegabytes(long bytes)
+    {
+        double mb = bytes / (1024.0 * 1024.0);
+        return mb >= 100.0 ? $"{mb:0} MB" : $"{mb:0.0} MB";
+    }
+
+    private void StopPerformanceOverlayMonitoring()
+    {
+        _perfOverlayTimer?.Stop();
+        _frameMonitor.Stop();
+        _perfOverlayActive = false;
+    }
+
+    #endregion
+
+    private sealed record EmptyRecentDisplay(string FilePath, string DisplayName, string PageLabel);
+}

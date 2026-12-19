@@ -1,0 +1,213 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using System.Windows.Media.Imaging;
+
+namespace SnappyPdfViewer.Models;
+
+/// <summary>
+/// Lightweight layout metadata for a single PDF page (known before any rasterization).
+/// </summary>
+public sealed class PageMetrics
+{
+    public int Index { get; init; }
+    public double WidthPoints { get; init; }
+    public double HeightPoints { get; init; }
+    public double AspectRatio => HeightPoints > 0 ? WidthPoints / HeightPoints : 0.7727; // US Letter fallback
+}
+
+public enum RenderTier
+{
+    Thumbnail = 0,
+    Page = 1
+}
+
+/// <summary>
+/// User-tunable parameters for Dark Reading Mode pixel filtering.
+/// </summary>
+public sealed class DarkFilterSettings
+{
+    public int BackgroundLevel { get; set; } = 24;   // 0 (Black) .. 80 (Soft Slate)
+    public int TextLevel { get; set; } = 228;        // 150 (Dim) .. 255 (Bright)
+    public double Contrast { get; set; } = 1.0;      // 0.6 .. 1.6
+    public double Warmth { get; set; } = 0.25;       // 0.0 (Neutral) .. 1.0 (Warm Amber)
+    public bool Grayscale { get; set; }              // False = Keep original colors
+
+    public DarkFilterSettings Clone() => new()
+    {
+        BackgroundLevel = BackgroundLevel,
+        TextLevel = TextLevel,
+        Contrast = Contrast,
+        Warmth = Warmth,
+        Grayscale = Grayscale
+    };
+
+    /// <summary>
+    /// Quantized integer signature used in PageCacheKey so switching presets/sliders
+    /// cleanly isolates cached renders without stale filter leakage.
+    /// </summary>
+    public int ComputeSignature()
+    {
+        int bg = Math.Clamp(BackgroundLevel, 0, 80);
+        int txt = Math.Clamp(TextLevel, 150, 255);
+        int con = (int)Math.Round(Math.Clamp(Contrast, 0.6, 1.6) * 100);
+        int warm = (int)Math.Round(Math.Clamp(Warmth, 0.0, 1.0) * 100);
+        return HashCode.Combine(bg, txt, con, warm, Grayscale);
+    }
+
+    public static DarkFilterSettings PresetBlack() => new()
+    {
+        BackgroundLevel = 0, TextLevel = 232, Contrast = 1.08, Warmth = 0.0, Grayscale = false
+    };
+
+    public static DarkFilterSettings PresetGraphite() => new()
+    {
+        BackgroundLevel = 24, TextLevel = 228, Contrast = 1.0, Warmth = 0.25, Grayscale = false
+    };
+
+    public static DarkFilterSettings PresetSepia() => new()
+    {
+        BackgroundLevel = 34, TextLevel = 222, Contrast = 0.96, Warmth = 0.78, Grayscale = true
+    };
+
+    public static DarkFilterSettings PresetCharcoal() => PresetGraphite();
+}
+
+/// <summary>
+/// Persisted styling preferences for Markdown documents (theme selection + layout overrides).
+/// </summary>
+public sealed class MarkdownSettings
+{
+    public string ActiveThemeId { get; set; } = "builtin:slate-dark"; // builtin:<id> or css:<filename>
+    public double FontSize { get; set; } = 15.0;                      // 11 .. 26 px
+    public double MaxContentWidth { get; set; } = 820.0;              // 560 .. 1400 px
+    public double LineHeightMultiplier { get; set; } = 1.55;          // 1.2 .. 2.0
+    public bool CenterContent { get; set; } = true;
+
+    public MarkdownSettings Clone() => (MarkdownSettings)MemberwiseClone();
+}
+
+public readonly record struct PageCacheKey(
+    int PageIndex,
+    int ScaleBucketPercent,
+    int RotationDegrees,
+    bool InvertColors,
+    int FilterSignature,
+    RenderTier Tier);
+
+public sealed class CachedPageBitmap
+{
+    public PageCacheKey Key { get; init; }
+    public BitmapSource Bitmap { get; init; }
+    public long EstimatedBytes { get; init; }
+    public long LastAccessTick { get; set; }
+
+    public CachedPageBitmap(PageCacheKey key, BitmapSource bitmap, long estimatedBytes, long tick)
+    {
+        Key = key;
+        Bitmap = bitmap;
+        EstimatedBytes = estimatedBytes;
+        LastAccessTick = tick;
+    }
+}
+
+public sealed record SearchHit(int PageIndex, int MatchIndexInPage, string Snippet, int CharacterStart = -1, int CharacterLength = 0);
+
+public sealed class ThumbnailItem : INotifyPropertyChanged
+{
+    private BitmapSource? _image;
+    private bool _isCurrent;
+
+    public int PageIndex { get; init; }
+    public string Label => (PageIndex + 1).ToString();
+
+    public BitmapSource? Image
+    {
+        get => _image;
+        set
+        {
+            if (ReferenceEquals(_image, value)) return;
+            _image = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public bool IsCurrent
+    {
+        get => _isCurrent;
+        set
+        {
+            if (_isCurrent == value) return;
+            _isCurrent = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void OnPropertyChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}
+
+public sealed class RecentFileEntry
+{
+    public string FilePath { get; set; } = string.Empty;
+    public int LastPageIndex { get; set; }
+    public double LastZoom { get; set; } = 1.0;
+    public int LastRotation { get; set; }
+    public double LastScrollRatio { get; set; } // 0.0 .. 1.0 (used for Markdown scroll restore)
+    public DateTime LastOpenedUtc { get; set; } = DateTime.UtcNow;
+    public List<int> ExpandedOutlineEntryIndices { get; set; } = new();
+}
+
+/// <summary>
+/// Fine-grained reader tuning parameters exposed on the full Settings page.
+/// </summary>
+public sealed class ReaderSettings
+{
+    // Scrolling & Physics
+    public double GlideStiffness { get; set; } = 10.5;        // 4.0 .. 22.0
+    public double WheelStepPx { get; set; } = 112.0;          // 40 .. 240 px per 120-delta notch
+    public double KeyboardStepPx { get; set; } = 96.0;        // 40 .. 240 px per Up/Down press
+    public bool InvertScrollDirection { get; set; }
+    public double PageGapPx { get; set; } = 16.0;             // 4 .. 48 px between pages
+
+    // Zooming
+    public double WheelZoomFactor { get; set; } = 1.14;       // 1.05 .. 1.40
+    public double ButtonZoomFactor { get; set; } = 1.18;      // 1.08 .. 1.50
+    public int RenderDebounceMs { get; set; } = 120;          // 40 .. 300 ms
+    public string DefaultOpenZoom { get; set; } = "fit-width";// fit-width | fit-page | 1.0 | 1.25
+    public bool AnchorZoomToCursor { get; set; } = true;
+
+    // Auto-scroll
+    public double AutoScrollSpeedPxPerSec { get; set; } = 48.0; // 10 .. 240 px/s
+    public bool PauseAutoScrollOnWheel { get; set; } = true;
+
+    // Performance & Caching
+    public int PrefetchAheadPages { get; set; } = 4;          // 1 .. 10 pages
+    public int CacheLimitMb { get; set; } = 256;              // 64 .. 1024 MB
+    public bool VSyncEnabled { get; set; } = true;            // true = sync animation to CompositionTarget.Rendering; false = high-res timer
+
+    public ReaderSettings Clone() => (ReaderSettings)MemberwiseClone();
+}
+
+public sealed class ViewerState
+{
+    public string OllamaEndpoint { get; set; } = "http://localhost:11434";
+    public string EmbeddingModel { get; set; } = "";
+    public string ChatModel { get; set; } = "";
+    public string ChatEmbeddingModel { get; set; } = "";
+    public bool ChatPanelVisible { get; set; }
+    public double ChatPanelWidth { get; set; } = 380;
+    public bool SemanticSearch { get; set; }
+    public bool DarkReadingMode { get; set; }
+    public DarkFilterSettings DarkFilter { get; set; } = DarkFilterSettings.PresetGraphite();
+    public ReaderSettings Reader { get; set; } = new();
+    public MarkdownSettings Markdown { get; set; } = new();
+    public bool SidebarVisible { get; set; }
+    public bool SmoothScrolling { get; set; } = true;
+    public bool ShowPageShadow { get; set; } = true;
+    public bool ShowActiveOutline { get; set; } = true;
+    public double ActiveOutlineOpacity { get; set; } = 0.55; // 0.0 .. 1.0
+    public bool ShowPerformanceOverlay { get; set; }
+    public List<RecentFileEntry> RecentFiles { get; set; } = new();
+}

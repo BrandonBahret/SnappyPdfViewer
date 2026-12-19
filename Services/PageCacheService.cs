@@ -1,0 +1,575 @@
+using System.Diagnostics;
+using System.Windows.Media.Imaging;
+using SnappyPdfViewer.Models;
+
+namespace SnappyPdfViewer.Services;
+
+public readonly record struct PageCacheStats(
+    int CachedPages,
+    int CachedThumbnails,
+    long UsedBytes,
+    long PageBudgetBytes,
+    int PendingJobs,
+    int RenderingJobs);
+
+public readonly record struct RasterStats(
+    long CompletedRenders,
+    double LastRenderMs,
+    double AverageRenderMs);
+
+/// <summary>
+/// Memory-bounded LRU bitmap cache paired with a priority-based background render queue.
+/// Prioritizes visible pages first, then velocity-biased lookahead pages in the scroll direction,
+/// and drops obsolete jobs whenever the user rapidly scrolls, zooms, or tweaks dark mode filters.
+/// </summary>
+public sealed class PageCacheService : IDisposable
+{
+    private const double DipPerPdfPoint = 96.0 / 72.0; // WPF uses 96 DIPs/in; PDF uses 72 pts/in.
+    private long _maxPageCacheBytes = 256L * 1024 * 1024;           // Configurable MB cap for hi-res pages
+    private const long MaxThumbnailCacheBytes = 32L * 1024 * 1024;  // 32 MB cap for sidebar thumbnails
+    private int _prefetchAheadCount = 4;
+
+    private readonly PdfDocumentEngine _engine;
+    private readonly object _cacheLock = new();
+    private readonly object _queueLock = new();
+
+    private readonly Dictionary<PageCacheKey, CachedPageBitmap> _pageCache = new();
+    private readonly Dictionary<PageCacheKey, CachedPageBitmap> _thumbCache = new();
+    private long _pageCacheBytes;
+    private long _thumbCacheBytes;
+    private long _accessTick;
+
+    private readonly HashSet<PageCacheKey> _inFlight = new();
+    private readonly List<RenderRequest> _pendingQueue = new();
+    private readonly SemaphoreSlim _signal = new(0);
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Task _workerTask;
+
+    private volatile int _currentFirstVisible;
+    private volatile int _currentLastVisible;
+    private volatile int _currentScaleBucket = 135;
+    private volatile int _currentRotation;
+    private volatile bool _currentInvertColors;
+    private volatile int _currentFilterSignature;
+    private DarkFilterSettings _currentFilter = DarkFilterSettings.PresetCharcoal();
+    private int _scrollDirection = 1; // +1 down, -1 up
+    private int _generation;
+
+    // Tracks the last viewport request so repeated animation ticks with an unchanged
+    // visible range skip queue/lock churn entirely.
+    private int _lastRequestedFirst = -1;
+    private int _lastRequestedLast = -1;
+    private int _lastRequestedStart = -1;
+    private int _lastRequestedEnd = -1;
+    private int _lastRequestedDir;
+    private int _lastRequestedGen = -1;
+
+    // Raster timing for the optional performance overlay (worker writes, UI thread reads).
+    private double _lastRenderMs;
+    private double _averageRenderMs;
+    private long _completedRenders;
+
+    public event Action<PageCacheKey, BitmapSource>? PageRendered;
+    public event Action? CacheStatsChanged;
+
+    public PageCacheService(PdfDocumentEngine engine)
+    {
+        _engine = engine;
+        _workerTask = Task.Run(WorkerLoopAsync);
+    }
+
+    public void Configure(int cacheLimitMb, int prefetchAheadPages)
+    {
+        Volatile.Write(ref _maxPageCacheBytes, Math.Clamp(cacheLimitMb, 64, 1024) * 1024L * 1024L);
+        _prefetchAheadCount = Math.Clamp(prefetchAheadPages, 1, 10);
+        _lastRequestedGen = -1;
+        lock (_cacheLock)
+        {
+            EvictIfNeeded(RenderTier.Page);
+        }
+    }
+
+    public PageCacheStats GetStats()
+    {
+        int pending;
+        int rendering;
+        lock (_queueLock)
+        {
+            pending = _pendingQueue.Count;
+            rendering = _inFlight.Count;
+        }
+        lock (_cacheLock)
+        {
+            return new PageCacheStats(
+                _pageCache.Count,
+                _thumbCache.Count,
+                _pageCacheBytes + _thumbCacheBytes,
+                Volatile.Read(ref _maxPageCacheBytes),
+                pending,
+                rendering);
+        }
+    }
+
+    public RasterStats GetRasterStats() => new(
+        Interlocked.Read(ref _completedRenders),
+        Volatile.Read(ref _lastRenderMs),
+        Volatile.Read(ref _averageRenderMs));
+
+    public void Reset()
+    {
+        Interlocked.Increment(ref _generation);
+        _lastRequestedGen = -1;
+        lock (_queueLock)
+        {
+            _pendingQueue.Clear();
+        }
+        lock (_cacheLock)
+        {
+            _pageCache.Clear();
+            _thumbCache.Clear();
+            _pageCacheBytes = 0;
+            _thumbCacheBytes = 0;
+        }
+        Interlocked.Exchange(ref _completedRenders, 0);
+        Volatile.Write(ref _lastRenderMs, 0);
+        Volatile.Write(ref _averageRenderMs, 0);
+        CacheStatsChanged?.Invoke();
+    }
+
+    public BitmapSource? TryGetExact(PageCacheKey key)
+    {
+        lock (_cacheLock)
+        {
+            var dict = key.Tier == RenderTier.Thumbnail ? _thumbCache : _pageCache;
+            if (dict.TryGetValue(key, out var entry))
+            {
+                entry.LastAccessTick = ++_accessTick;
+                return entry.Bitmap;
+            }
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Returns the best available fallback bitmap for instant display while the exact zoom
+    /// or dark filter renders in the background.
+    /// </summary>
+    public BitmapSource? TryGetBestFallback(
+        int pageIndex,
+        int rotationDegrees,
+        bool invertColors,
+        int filterSignature,
+        int targetScaleBucket)
+    {
+        lock (_cacheLock)
+        {
+            CachedPageBitmap? bestSameFilter = null;
+            int bestSameDiff = int.MaxValue;
+            CachedPageBitmap? bestAnyFilter = null;
+            int bestAnyDiff = int.MaxValue;
+
+            foreach (var kv in _pageCache)
+            {
+                var k = kv.Key;
+                if (k.PageIndex != pageIndex || k.RotationDegrees != rotationDegrees)
+                    continue;
+
+                int diff = Math.Abs(k.ScaleBucketPercent - targetScaleBucket);
+                if (k.InvertColors == invertColors && k.FilterSignature == filterSignature)
+                {
+                    if (diff < bestSameDiff)
+                    {
+                        bestSameDiff = diff;
+                        bestSameFilter = kv.Value;
+                    }
+                }
+                else if (k.InvertColors == invertColors && diff < bestAnyDiff)
+                {
+                    bestAnyDiff = diff;
+                    bestAnyFilter = kv.Value;
+                }
+            }
+
+            if (bestSameFilter is not null)
+            {
+                bestSameFilter.LastAccessTick = ++_accessTick;
+                return bestSameFilter.Bitmap;
+            }
+
+            if (bestAnyFilter is not null)
+            {
+                bestAnyFilter.LastAccessTick = ++_accessTick;
+                return bestAnyFilter.Bitmap;
+            }
+
+            var thumbKey = new PageCacheKey(pageIndex, 25, rotationDegrees, invertColors, filterSignature, RenderTier.Thumbnail);
+            if (_thumbCache.TryGetValue(thumbKey, out var thumb))
+            {
+                thumb.LastAccessTick = ++_accessTick;
+                return thumb.Bitmap;
+            }
+
+            return null;
+        }
+    }
+
+    public void UpdateViewport(
+        int firstVisible,
+        int lastVisible,
+        double zoomScale,
+        double dpiScale,
+        int rotationDegrees,
+        bool invertColors,
+        DarkFilterSettings darkFilter,
+        int scrollDirection,
+        int filterSignature = -1)
+    {
+        if (!_engine.IsOpen) return;
+
+        int pageCount = _engine.PageCount;
+        int scaleBucket = ComputeRenderScaleBucket(zoomScale, dpiScale);
+        int filterSig = invertColors ? (filterSignature >= 0 ? filterSignature : darkFilter.ComputeSignature()) : 0;
+        int dir = scrollDirection == 0 ? 1 : Math.Sign(scrollDirection);
+
+        int first = Math.Clamp(firstVisible, 0, pageCount - 1);
+        int last = Math.Clamp(lastVisible, first, pageCount - 1);
+
+        bool styleChanged =
+            scaleBucket != _currentScaleBucket ||
+            rotationDegrees != _currentRotation ||
+            invertColors != _currentInvertColors ||
+            filterSig != _currentFilterSignature;
+
+        _currentFirstVisible = first;
+        _currentLastVisible = last;
+        _scrollDirection = dir;
+        if (styleChanged)
+        {
+            _currentScaleBucket = scaleBucket;
+            _currentRotation = rotationDegrees;
+            _currentInvertColors = invertColors;
+            _currentFilterSignature = filterSig;
+            _currentFilter = darkFilter.Clone();
+            Interlocked.Increment(ref _generation);
+        }
+
+        // Adapt lookahead to how many pages actually fit in the cache budget. With very tight
+        // budgets (e.g. 64 MB for large image pages) prefetching many pages just evicts and
+        // re-renders them, so spend the spare slots on the immediately upcoming page instead.
+        long budget = Volatile.Read(ref _maxPageCacheBytes);
+        long estimatedBytes = EstimatePageBytes(first, scaleBucket, rotationDegrees);
+        int capacity = (int)Math.Min(int.MaxValue, Math.Max(1L, budget / Math.Max(1L, estimatedBytes)));
+        int visibleCount = last - first + 1;
+        int spareSlots = Math.Max(0, capacity - visibleCount);
+        int aheadCount = Math.Min(_prefetchAheadCount, spareSlots);
+        int behindCount = Math.Min(2, Math.Max(0, spareSlots - aheadCount));
+
+        int start = dir >= 0 ? first - behindCount : first - aheadCount;
+        int end = dir >= 0 ? last + aheadCount : last + behindCount;
+        start = Math.Clamp(start, 0, pageCount - 1);
+        end = Math.Clamp(end, start, pageCount - 1);
+
+        int gen = _generation;
+        if (!styleChanged &&
+            first == _lastRequestedFirst && last == _lastRequestedLast &&
+            start == _lastRequestedStart && end == _lastRequestedEnd &&
+            dir == _lastRequestedDir && gen == _lastRequestedGen)
+        {
+            return;
+        }
+        _lastRequestedFirst = first;
+        _lastRequestedLast = last;
+        _lastRequestedStart = start;
+        _lastRequestedEnd = end;
+        _lastRequestedDir = dir;
+        _lastRequestedGen = gen;
+
+        double center = (first + last) * 0.5;
+        bool addedAny = false;
+        var filterSnapshot = _currentFilter;
+
+        lock (_queueLock)
+        {
+            _pendingQueue.RemoveAll(r =>
+                r.Key.Tier == RenderTier.Page &&
+                (r.Generation != gen || r.Key.PageIndex < start - 1 || r.Key.PageIndex > end + 1));
+
+            lock (_cacheLock)
+            {
+                for (int p = start; p <= end; p++)
+                {
+                    var key = new PageCacheKey(p, scaleBucket, rotationDegrees, invertColors, filterSig, RenderTier.Page);
+                    if (_pageCache.ContainsKey(key) || _inFlight.Contains(key)) continue;
+
+                    bool isVisible = p >= first && p <= last;
+                    double priority = isVisible
+                        ? Math.Abs(p - center)
+                        : 100.0 + Math.Abs(p - center) + (Math.Sign(p - center) == dir ? 0 : 25.0);
+
+                    var existingIdx = _pendingQueue.FindIndex(r => r.Key.Equals(key));
+                    if (existingIdx >= 0)
+                    {
+                        _pendingQueue[existingIdx] = _pendingQueue[existingIdx] with { Priority = priority, Generation = gen };
+                    }
+                    else
+                    {
+                        _pendingQueue.Add(new RenderRequest(key, scaleBucket / 100.0, priority, gen, filterSnapshot));
+                        addedAny = true;
+                    }
+                }
+            }
+        }
+
+        if (addedAny)
+        {
+            _signal.Release();
+        }
+    }
+
+    private long EstimatePageBytes(int pageIndex, int scaleBucket, int rotationDegrees)
+    {
+        var metrics = _engine.PageMetrics;
+        if (metrics.Count == 0) return 1;
+        var m = metrics[Math.Clamp(pageIndex, 0, metrics.Count - 1)];
+        bool swapped = ((rotationDegrees % 180) + 180) % 180 != 0;
+        double baseW = swapped ? m.HeightPoints : m.WidthPoints;
+        double baseH = swapped ? m.WidthPoints : m.HeightPoints;
+        double scale = Math.Clamp(scaleBucket / 100.0, 0.1, 12.0);
+        double maxSide = Math.Max(baseW, baseH);
+        if (maxSide * scale > 8192) scale = 8192 / maxSide;
+        double pixels = baseW * baseH * scale * scale;
+        if (pixels > 32L * 1024 * 1024) scale *= Math.Sqrt(32L * 1024 * 1024 / pixels);
+        long w = Math.Max(16, (int)Math.Ceiling(baseW * scale));
+        long h = Math.Max(16, (int)Math.Ceiling(baseH * scale));
+        return w * h * 4;
+    }
+
+    public void RequestThumbnail(int pageIndex, int rotationDegrees, bool invertColors, DarkFilterSettings darkFilter)
+    {
+        if (!_engine.IsOpen || pageIndex < 0 || pageIndex >= _engine.PageCount) return;
+
+        int filterSig = invertColors ? darkFilter.ComputeSignature() : 0;
+        var key = new PageCacheKey(pageIndex, 25, rotationDegrees, invertColors, filterSig, RenderTier.Thumbnail);
+        if (HasCached(key)) return;
+
+        var filterSnapshot = darkFilter.Clone();
+        lock (_queueLock)
+        {
+            if (_inFlight.Contains(key)) return;
+            if (_pendingQueue.Any(r => r.Key.Equals(key))) return;
+
+            double distance = Math.Abs(pageIndex - (_currentFirstVisible + _currentLastVisible) * 0.5);
+            _pendingQueue.Add(new RenderRequest(key, 0.25, 1000.0 + distance, _generation, filterSnapshot));
+        }
+
+        _signal.Release();
+    }
+
+    /// <summary>
+    /// Converts WPF zoom + monitor DPI scale into the PDFium render scale relative to 72 DPI points,
+    /// rounding UP to the nearest 5% bucket so pages are never undersampled and upscaled blurry.
+    /// </summary>
+    public static int ComputeRenderScaleBucket(double zoomScale, double dpiScale)
+    {
+        double pdfPointToPhysicalPx = zoomScale * dpiScale * DipPerPdfPoint;
+        int raw = (int)Math.Ceiling(pdfPointToPhysicalPx * 100.0);
+        int clamped = Math.Clamp(raw, 35, 1200);
+        return ((clamped + 4) / 5) * 5;
+    }
+
+    private bool HasCached(PageCacheKey key)
+    {
+        lock (_cacheLock)
+        {
+            return key.Tier == RenderTier.Thumbnail
+                ? _thumbCache.ContainsKey(key)
+                : _pageCache.ContainsKey(key);
+        }
+    }
+
+    private void Store(PageCacheKey key, BitmapSource bitmap, long estimatedBytes)
+    {
+        lock (_cacheLock)
+        {
+            var dict = key.Tier == RenderTier.Thumbnail ? _thumbCache : _pageCache;
+            if (dict.TryGetValue(key, out var existing))
+            {
+                if (key.Tier == RenderTier.Thumbnail) _thumbCacheBytes -= existing.EstimatedBytes;
+                else _pageCacheBytes -= existing.EstimatedBytes;
+            }
+
+            dict[key] = new CachedPageBitmap(key, bitmap, estimatedBytes, ++_accessTick);
+            if (key.Tier == RenderTier.Thumbnail) _thumbCacheBytes += estimatedBytes;
+            else _pageCacheBytes += estimatedBytes;
+
+            EvictIfNeeded(key.Tier);
+        }
+        CacheStatsChanged?.Invoke();
+    }
+
+    private void EvictIfNeeded(RenderTier tier)
+    {
+        var dict = tier == RenderTier.Thumbnail ? _thumbCache : _pageCache;
+        long budget = tier == RenderTier.Thumbnail ? MaxThumbnailCacheBytes : Volatile.Read(ref _maxPageCacheBytes);
+        ref long currentBytes = ref (tier == RenderTier.Thumbnail ? ref _thumbCacheBytes : ref _pageCacheBytes);
+        int visFirst = _currentFirstVisible;
+        int visLast = _currentLastVisible;
+        int activeScale = _currentScaleBucket;
+        int activeRotation = _currentRotation;
+        bool activeInvert = _currentInvertColors;
+        int activeFilter = _currentFilterSignature;
+
+        while (currentBytes > budget && dict.Count > 1)
+        {
+            PageCacheKey? victim = null;
+            double worstScore = double.MinValue;
+
+            foreach (var kv in dict)
+            {
+                var k = kv.Key;
+                if (tier == RenderTier.Page)
+                {
+                    // Never evict a bitmap for a page/style the user is looking at right now.
+                    // Under very tight budgets a single page can exceed the cap; prefetch
+                    // renders must not push the visible page out and leave a blank viewport.
+                    if (k.PageIndex >= visFirst && k.PageIndex <= visLast &&
+                        k.ScaleBucketPercent == activeScale && k.RotationDegrees == activeRotation &&
+                        k.InvertColors == activeInvert && k.FilterSignature == activeFilter)
+                        continue;
+                }
+                else
+                {
+                    bool isCurrentlyVisible = k.PageIndex >= visFirst && k.PageIndex <= visLast;
+                    if (isCurrentlyVisible && dict.Count > 4) continue;
+                }
+
+                long age = _accessTick - kv.Value.LastAccessTick;
+                double dist = Math.Abs(k.PageIndex - (visFirst + visLast) * 0.5);
+                double score = age + dist * 4.0;
+
+                if (score > worstScore)
+                {
+                    worstScore = score;
+                    victim = k;
+                }
+            }
+
+            if (victim is null) break;
+
+            currentBytes -= dict[victim.Value].EstimatedBytes;
+            dict.Remove(victim.Value);
+        }
+    }
+
+    private async Task WorkerLoopAsync()
+    {
+        var token = _cts.Token;
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                await _signal.WaitAsync(token).ConfigureAwait(false);
+
+                while (!token.IsCancellationRequested)
+                {
+                    RenderRequest? next = DequeueBest();
+                    if (next is null) break;
+
+                    var req = next.Value;
+                    if (req.Key.Tier == RenderTier.Page && req.Generation != _generation)
+                    {
+                        RemoveInFlight(req.Key);
+                        continue;
+                    }
+
+                    if (HasCached(req.Key))
+                    {
+                        RemoveInFlight(req.Key);
+                        continue;
+                    }
+
+                    long renderStart = Stopwatch.GetTimestamp();
+                    var rendered = _engine.RenderPage(
+                        req.Key.PageIndex,
+                        req.ScaleFactor,
+                        req.Key.RotationDegrees,
+                        req.Key.InvertColors,
+                        req.DarkFilter);
+
+                    RemoveInFlight(req.Key);
+
+                    if (rendered is { } result)
+                    {
+                        if (req.Key.Tier == RenderTier.Page)
+                        {
+                            RecordPageRaster(Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
+                        }
+                        Store(req.Key, result.Bitmap, result.EstimatedBytes);
+                        PageRendered?.Invoke(req.Key, result.Bitmap);
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Clean shutdown.
+        }
+    }
+
+    private void RecordPageRaster(double elapsedMs)
+    {
+        double previous = Volatile.Read(ref _averageRenderMs);
+        double updated = previous <= 0 ? elapsedMs : previous * 0.8 + elapsedMs * 0.2;
+        Volatile.Write(ref _averageRenderMs, updated);
+        Volatile.Write(ref _lastRenderMs, elapsedMs);
+        Interlocked.Increment(ref _completedRenders);
+    }
+
+    private RenderRequest? DequeueBest()
+    {
+        lock (_queueLock)
+        {
+            if (_pendingQueue.Count == 0) return null;
+
+            int bestIdx = 0;
+            double bestPriority = _pendingQueue[0].Priority;
+            for (int i = 1; i < _pendingQueue.Count; i++)
+            {
+                if (_pendingQueue[i].Priority < bestPriority)
+                {
+                    bestPriority = _pendingQueue[i].Priority;
+                    bestIdx = i;
+                }
+            }
+
+            var req = _pendingQueue[bestIdx];
+            _pendingQueue.RemoveAt(bestIdx);
+            _inFlight.Add(req.Key);
+            return req;
+        }
+    }
+
+    private void RemoveInFlight(PageCacheKey key)
+    {
+        lock (_queueLock)
+        {
+            _inFlight.Remove(key);
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _signal.Release();
+        try { _workerTask.Wait(TimeSpan.FromSeconds(1)); } catch { }
+        _cts.Dispose();
+        _signal.Dispose();
+    }
+
+    private readonly record struct RenderRequest(
+        PageCacheKey Key,
+        double ScaleFactor,
+        double Priority,
+        int Generation,
+        DarkFilterSettings DarkFilter);
+}
