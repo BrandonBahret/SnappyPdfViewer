@@ -889,19 +889,16 @@ public partial class MainWindow : Window
         Grayscale = KeepColorsCheckBox.IsChecked != true
     };
 
-    private void ApplyDarkFilter(DarkFilterSettings filter, bool enableDarkMode, bool immediate)
+    private void ApplyDarkFilter(DarkFilterSettings filter, bool immediate)
     {
         _recentFiles.State.DarkFilter = filter.Clone();
-        if (enableDarkMode && !PdfCanvas.InvertColors)
-        {
-            DarkReadingToggle.IsChecked = true;
-            _recentFiles.State.DarkReadingMode = true;
-            PdfCanvas.SetInvertColors(true);
-        }
         _recentFiles.Save();
 
         PdfCanvas.SetDarkFilter(filter, immediate);
-        RefreshThumbnailImages();
+        // Only re-render thumbnails when the filter is actually visible; tuning the
+        // sliders while dark mode is off must not turn dark mode on.
+        if (PdfCanvas.InvertColors)
+            RefreshThumbnailImages();
     }
 
     private void DarkSettingsToggle_Click(object sender, RoutedEventArgs e)
@@ -917,13 +914,13 @@ public partial class MainWindow : Window
     private void DarkFilterSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_suppressFilterEvents || !IsLoaded) return;
-        ApplyDarkFilter(ReadFilterFromControls(), enableDarkMode: true, immediate: false);
+        ApplyDarkFilter(ReadFilterFromControls(), immediate: false);
     }
 
     private void KeepColorsCheckBox_Click(object sender, RoutedEventArgs e)
     {
         if (_suppressFilterEvents) return;
-        ApplyDarkFilter(ReadFilterFromControls(), enableDarkMode: true, immediate: true);
+        ApplyDarkFilter(ReadFilterFromControls(), immediate: true);
     }
 
     private void PresetBlack_Click(object sender, RoutedEventArgs e) =>
@@ -938,7 +935,7 @@ public partial class MainWindow : Window
     private void ApplyPreset(DarkFilterSettings preset)
     {
         SyncFilterControls(preset);
-        ApplyDarkFilter(preset, enableDarkMode: true, immediate: true);
+        ApplyDarkFilter(preset, immediate: true);
     }
 
     private void SyncReaderFeatureControls()

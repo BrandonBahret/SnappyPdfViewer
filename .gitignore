@@ -7,6 +7,13 @@
 [Oo]bj/
 out/
 
+# Internal build/release scripts and output
+/build.sh
+/build.ps1
+/build_gui.py
+__pycache__/
+/publish/
+
 # Publish output
 [Pp]ublish/
 

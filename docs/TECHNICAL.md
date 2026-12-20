@@ -113,12 +113,6 @@ dotnet run -c Release
 
 # Or pass a PDF path directly on launch
 dotnet run -c Release -- "C:\path\to\document.pdf"
-
-# Or use the build script
-.\build.ps1                  # Release build
-.\build.ps1 -Clean           # Remove bin/, obj/, publish/ then build
-.\build.ps1 -Publish         # Self-contained single-file win-x64 release in publish\win-x64
-.\build.ps1 -Configuration Debug -Run
 ```
 
 ## Project Structure
@@ -131,7 +125,6 @@ SnappyPdfViewer/
 ├── Models/                          # PdfModels, ChatModels, DocumentTextSource, PdfNavigationHistory
 ├── Services/                        # PdfDocumentEngine, PageCacheService, Ollama services, etc.
 ├── app-icon.ico / app-icon.svg      # Application icon
-├── build.ps1                        # Build / publish / run script
 ├── docs/                            # Guides and technical reference
 └── SnappyPdfViewer.csproj           # .NET 8 WPF project
 ```

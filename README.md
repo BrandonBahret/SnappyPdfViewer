@@ -52,12 +52,6 @@ dotnet run -c Release
 
 # Or open a file right away
 dotnet run -c Release -- "C:\path\to\document.pdf"
-
-# Or use the build script (Release build; -Publish creates a self-contained
-# single-file win-x64 release under .\publish\win-x64)
-.\build.ps1
-.\build.ps1 -Publish
-.\build.ps1 -Configuration Debug -Run
 ```
 
 ### Handy shortcuts
