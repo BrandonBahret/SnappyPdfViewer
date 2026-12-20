@@ -592,6 +592,12 @@ public sealed class PdfCanvasControl : FrameworkElement
             SetScrollPosition(_scrollX, relPageY * _totalContentHeight, immediate: true);
         }
 
+        if (!_readerSettings.AutoScrollEnabled)
+        {
+            if (_isAutoScrolling) SetAutoScroll(false);
+            if (_isMiddleAutoScrolling) StopMiddleAutoScroll();
+        }
+
         // Swap the animation clock immediately if the user toggles VSync mid-glide.
         if (vsyncChanged && _isAnimatingScroll && _frameClock is not null)
         {
@@ -602,6 +608,7 @@ public sealed class PdfCanvasControl : FrameworkElement
 
     public void SetAutoScroll(bool enabled)
     {
+        if (enabled && !_readerSettings.AutoScrollEnabled) enabled = false;
         if (enabled && _isMiddleAutoScrolling) StopMiddleAutoScroll();
         if (_isAutoScrolling == enabled) return;
         if (enabled && (_engine is null || !_engine.IsOpen)) return;
@@ -628,6 +635,7 @@ public sealed class PdfCanvasControl : FrameworkElement
 
     private void StartMiddleAutoScroll(Point anchor)
     {
+        if (!_readerSettings.AutoScrollEnabled) return;
         if (_engine is null || !_engine.IsOpen) return;
         if (MaxScrollY <= 0.5 && MaxScrollX <= 0.5) return;
 
@@ -813,9 +821,12 @@ public sealed class PdfCanvasControl : FrameworkElement
             // Browser-style middle-click autoscroll. Holding Shift keeps the legacy hand-pan gesture.
             if ((Keyboard.Modifiers & ModifierKeys.Shift) == 0)
             {
-                StartMiddleAutoScroll(e.GetPosition(this));
-                e.Handled = true;
-                return;
+                if (_readerSettings.AutoScrollEnabled)
+                {
+                    StartMiddleAutoScroll(e.GetPosition(this));
+                    e.Handled = true;
+                    return;
+                }
             }
         }
 

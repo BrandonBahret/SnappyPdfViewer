@@ -71,6 +71,13 @@ public sealed class RecentFilesService
             string.Equals(e.FilePath, filePath, StringComparison.OrdinalIgnoreCase));
     }
 
+    public void ClearRecentFiles()
+    {
+        if (State.RecentFiles.Count == 0) return;
+        State.RecentFiles.Clear();
+        Save();
+    }
+
     public void RecordFileProgress(string filePath, int pageIndex, double zoom, int rotation, double scrollRatio = 0)
     {
         if (string.IsNullOrWhiteSpace(filePath)) return;

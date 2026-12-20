@@ -19,7 +19,7 @@ A fast, lightweight Windows reader for **PDFs and Markdown**: silky-smooth on la
 - **Search that understands meaning**: instant literal find, plus optional semantic search that ranks passages by meaning, not just keywords.
 - **Dark Reading Mode**: soft charcoal paper inversion, easy on the eyes for long sessions.
 - **Thumbnail sidebar**: lazy-loaded page previews that stay quick even in long files.
-- **Feels native in the hand**: zoom where you point, kinetic scrolling that glides, browser-style middle-click autoscroll, hand panning, and fullscreen.
+- **Feels native in the hand**: zoom where you point, kinetic scrolling that glides, optional browser-style middle-click autoscroll, hand panning, and fullscreen.
 - **Picks up where you left off**: remembers your page, zoom, rotation, sidebar and dark-mode choices per file, plus recent files.
 - **Markdown too**: clean GFM rendering with customizable themes.
 
@@ -52,6 +52,12 @@ dotnet run -c Release
 
 # Or open a file right away
 dotnet run -c Release -- "C:\path\to\document.pdf"
+
+# Or use the build script (Release build; -Publish creates a self-contained
+# single-file win-x64 release under .\publish\win-x64)
+.\build.ps1
+.\build.ps1 -Publish
+.\build.ps1 -Configuration Debug -Run
 ```
 
 ### Handy shortcuts
@@ -70,7 +76,3 @@ dotnet run -c Release -- "C:\path\to\document.pdf"
 - **[Technical Reference](docs/TECHNICAL.md)**: architecture, performance notes, full shortcut list, Ollama setup, storage, and project layout.
 - **[Custom Markdown Styles Guide](docs/CUSTOM_STYLES_GUIDE.md)**: theme your Markdown reading experience.
 - **[MIT License](LICENSE)**
-
----
-
-Built with ❤️ and .NET 8 WPF. If you find Snappy useful, give it a ⭐!

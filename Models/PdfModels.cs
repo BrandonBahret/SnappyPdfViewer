@@ -179,6 +179,7 @@ public sealed class ReaderSettings
     public bool AnchorZoomToCursor { get; set; } = true;
 
     // Auto-scroll
+    public bool AutoScrollEnabled { get; set; } = false;      // opt-in feature; hides toolbar button when off
     public double AutoScrollSpeedPxPerSec { get; set; } = 48.0; // 10 .. 240 px/s
     public bool PauseAutoScrollOnWheel { get; set; } = true;
 

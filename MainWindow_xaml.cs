@@ -171,6 +171,7 @@ public partial class MainWindow : Window
         SyncReaderSettingsPage(savedReader);
         SyncMarkdownStyleControls();
         PdfCanvas.ApplyReaderSettings(savedReader);
+        ApplyAutoScrollAvailability(savedReader.AutoScrollEnabled);
         _cache.Configure(savedReader.CacheLimitMb, savedReader.PrefetchAheadPages);
         SyncPerformanceOverlayControls();
         ApplyPerformanceOverlay(_recentFiles.State.ShowPerformanceOverlay);
@@ -308,6 +309,12 @@ public partial class MainWindow : Window
         EmptyRecentSection.Visibility = items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    private void ClearRecentButton_Click(object sender, RoutedEventArgs e)
+    {
+        _recentFiles.ClearRecentFiles();
+        PopulateEmptyRecentList();
+    }
+
     private void RecentEntryButton_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string path })
@@ -357,7 +364,7 @@ public partial class MainWindow : Window
             PdfFitPanel.Visibility = Visibility.Visible;
             FitPageButton.Visibility = Visibility.Collapsed;
             RotateButton.Visibility = Visibility.Collapsed;
-            AutoScrollToggle.Visibility = Visibility.Visible;
+            UpdateAutoScrollToggleVisibility();
 
             PdfQuickDarkSection.Visibility = Visibility.Collapsed;
             MdQuickStyleSection.Visibility = Visibility.Visible;
@@ -638,7 +645,7 @@ public partial class MainWindow : Window
             PdfFitPanel.Visibility = Visibility.Visible;
             FitPageButton.Visibility = Visibility.Visible;
             RotateButton.Visibility = Visibility.Visible;
-            AutoScrollToggle.Visibility = Visibility.Visible;
+            UpdateAutoScrollToggleVisibility();
 
             PdfQuickDarkSection.Visibility = Visibility.Visible;
             MdQuickStyleSection.Visibility = Visibility.Collapsed;
@@ -1016,6 +1023,7 @@ public partial class MainWindow : Window
             }
         }
 
+        SetAutoScrollEnabledCheck.IsChecked = r.AutoScrollEnabled;
         SetAutoSpeedSlider.Value = Math.Clamp(r.AutoScrollSpeedPxPerSec, 10, 240);
         SetPauseAutoWheelCheck.IsChecked = r.PauseAutoScrollOnWheel;
 
@@ -1038,6 +1046,8 @@ public partial class MainWindow : Window
         SetButtonZoomVal.Text = $"{r.ButtonZoomFactor:0.00}×";
         SetDebounceVal.Text = $"{r.RenderDebounceMs} ms";
         SetAutoSpeedVal.Text = $"{Math.Round(r.AutoScrollSpeedPxPerSec)} px/s";
+        SetAutoScrollOptionsPanel.IsEnabled = r.AutoScrollEnabled;
+        SetAutoScrollOptionsPanel.Opacity = r.AutoScrollEnabled ? 1.0 : 0.45;
         SetPrefetchVal.Text = $"{r.PrefetchAheadPages} page{(r.PrefetchAheadPages == 1 ? "" : "s")}";
         SetCacheMbVal.Text = $"{r.CacheLimitMb} MB";
 
@@ -1062,6 +1072,7 @@ public partial class MainWindow : Window
             RenderDebounceMs = (int)Math.Round(SetDebounceSlider.Value),
             DefaultOpenZoom = defaultZoom,
             AnchorZoomToCursor = SetAnchorCursorCheck.IsChecked == true,
+            AutoScrollEnabled = SetAutoScrollEnabledCheck.IsChecked == true,
             AutoScrollSpeedPxPerSec = Math.Round(SetAutoSpeedSlider.Value),
             PauseAutoScrollOnWheel = SetPauseAutoWheelCheck.IsChecked == true,
             PrefetchAheadPages = (int)Math.Round(SetPrefetchSlider.Value),
@@ -1094,7 +1105,29 @@ public partial class MainWindow : Window
         _recentFiles.Save();
         UpdateReaderSettingsLabels(r);
         PdfCanvas.ApplyReaderSettings(r);
+        ApplyAutoScrollAvailability(r.AutoScrollEnabled);
         _cache.Configure(r.CacheLimitMb, r.PrefetchAheadPages);
+    }
+
+    private bool IsAutoScrollEnabled => _recentFiles.State.Reader?.AutoScrollEnabled == true;
+
+    private void UpdateAutoScrollToggleVisibility()
+    {
+        AutoScrollToggle.Visibility = IsAutoScrollEnabled && HasActiveDocument
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void ApplyAutoScrollAvailability(bool enabled)
+    {
+        if (!enabled)
+        {
+            if (_mdAutoScrolling) SetMarkdownAutoScroll(false);
+            if (_mdMiddleAutoScrolling) StopMarkdownMiddleAutoScroll();
+            if (PdfCanvas.IsAutoScrolling) PdfCanvas.SetAutoScroll(false);
+            if (PdfCanvas.IsMiddleAutoScrolling) PdfCanvas.StopMiddleAutoScroll();
+        }
+        UpdateAutoScrollToggleVisibility();
     }
 
     private void ReaderSettingsChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1383,6 +1416,7 @@ public partial class MainWindow : Window
         }
 
         if (e.ChangedButton != MouseButton.Middle) return;
+        if (_recentFiles.State.Reader?.AutoScrollEnabled != true) return;
         e.Handled = true;
 
         if (!_isMarkdownOpen) return;
@@ -1659,6 +1693,11 @@ public partial class MainWindow : Window
 
     private void AutoScrollToggle_Click(object sender, RoutedEventArgs e)
     {
+        if (!IsAutoScrollEnabled)
+        {
+            AutoScrollToggle.IsChecked = false;
+            return;
+        }
         if (_isMarkdownOpen) SetMarkdownAutoScroll(!_mdAutoScrolling);
         else PdfCanvas.ToggleAutoScroll();
     }
@@ -1671,6 +1710,10 @@ public partial class MainWindow : Window
 
     private void SetMarkdownAutoScroll(bool active)
     {
+        if (active && !IsAutoScrollEnabled)
+        {
+            active = false;
+        }
         if (active) StopMarkdownMiddleAutoScroll();
         AttachMarkdownScrollViewer();
         _mdAutoScrolling = active;
@@ -3009,8 +3052,11 @@ public partial class MainWindow : Window
         switch (e.Key)
         {
             case Key.A:
-                if (_isMarkdownOpen) SetMarkdownAutoScroll(!_mdAutoScrolling);
-                else PdfCanvas.ToggleAutoScroll();
+                if (IsAutoScrollEnabled)
+                {
+                    if (_isMarkdownOpen) SetMarkdownAutoScroll(!_mdAutoScrolling);
+                    else PdfCanvas.ToggleAutoScroll();
+                }
                 e.Handled = true;
                 break;
             case Key.Space:

@@ -215,6 +215,7 @@
                             <ToggleButton x:Name="AutoScrollToggle"
                                           Style="{StaticResource IconToggleStyle}"
                                           ToolTip="Auto-scroll (A)"
+                                          Visibility="Collapsed"
                                           Click="AutoScrollToggle_Click">
                                 <Path Data="M8,2 V11 M4.5,7.5 L8,11 L11.5,7.5 M3.5,14 H12.5"
                                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}"
@@ -796,11 +797,44 @@
                                         Margin="0,34,0,0"
                                         HorizontalAlignment="Center"
                                         Visibility="Collapsed">
-                                <TextBlock Text="Recent"
-                                           Foreground="{StaticResource TextMutedBrush}"
-                                           FontSize="12.5"
-                                           HorizontalAlignment="Center"
-                                           Margin="0,0,0,10" />
+                                <StackPanel Orientation="Horizontal"
+                                            HorizontalAlignment="Center"
+                                            Margin="0,0,0,10">
+                                    <TextBlock Text="Recent"
+                                               Foreground="{StaticResource TextMutedBrush}"
+                                               FontSize="12.5"
+                                               VerticalAlignment="Center" />
+                                    <Button Content="Clear"
+                                            Cursor="Hand"
+                                            FontSize="12"
+                                            Foreground="{StaticResource TextMutedBrush}"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Click="ClearRecentButton_Click"
+                                            Margin="10,0,0,0"
+                                            ToolTip="Clear recently opened files">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="ClearBd"
+                                                        Background="Transparent"
+                                                        CornerRadius="4"
+                                                        Padding="6,2">
+                                                    <TextBlock Text="{TemplateBinding Content}"
+                                                               Foreground="{TemplateBinding Foreground}"
+                                                               FontSize="{TemplateBinding FontSize}" />
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="ClearBd" Property="Background" Value="#31343C" />
+                                                    </Trigger>
+                                                    <Trigger Property="IsPressed" Value="True">
+                                                        <Setter TargetName="ClearBd" Property="Background" Value="#3D424B" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+                                </StackPanel>
                                 <ItemsControl x:Name="EmptyRecentList" HorizontalAlignment="Center">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
@@ -1356,25 +1390,34 @@
                                         <!-- AUTO-SCROLL -->
                                         <Border Background="#272A30" CornerRadius="9" Padding="18,16" Margin="0,0,0,14">
                                             <StackPanel>
-                                                <TextBlock Text="Auto-Scroll (press A)"
+                                                <TextBlock Text="Auto-Scroll"
                                                            Foreground="{StaticResource TextPrimaryBrush}"
                                                            FontSize="14.5"
                                                            FontWeight="SemiBold"
                                                            Margin="0,0,0,12" />
 
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Scroll speed" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetAutoSpeedVal" Text="48 px/s" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetAutoSpeedSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="10" Maximum="240" TickFrequency="2" IsSnapToTickEnabled="True"
-                                                        Margin="0,0,0,12" ValueChanged="ReaderSettingsChanged" />
-
-                                                <CheckBox x:Name="SetPauseAutoWheelCheck"
-                                                          Content="Pause auto-scroll when using mouse wheel"
+                                                <CheckBox x:Name="SetAutoScrollEnabledCheck"
+                                                          Content="Enable auto-scroll (toolbar button, A key, middle-click gesture)"
                                                           Foreground="{StaticResource TextPrimaryBrush}"
                                                           FontSize="12.5"
+                                                          Margin="0,0,0,12"
                                                           Click="ReaderSettingsCheckChanged" />
+
+                                                <StackPanel x:Name="SetAutoScrollOptionsPanel">
+                                                    <DockPanel Margin="0,0,0,4">
+                                                        <TextBlock Text="Scroll speed" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
+                                                        <TextBlock x:Name="SetAutoSpeedVal" Text="48 px/s" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
+                                                    </DockPanel>
+                                                    <Slider x:Name="SetAutoSpeedSlider" Style="{StaticResource ModernSliderStyle}"
+                                                            Minimum="10" Maximum="240" TickFrequency="2" IsSnapToTickEnabled="True"
+                                                            Margin="0,0,0,12" ValueChanged="ReaderSettingsChanged" />
+
+                                                    <CheckBox x:Name="SetPauseAutoWheelCheck"
+                                                              Content="Pause auto-scroll when using mouse wheel"
+                                                              Foreground="{StaticResource TextPrimaryBrush}"
+                                                              FontSize="12.5"
+                                                              Click="ReaderSettingsCheckChanged" />
+                                                </StackPanel>
                                             </StackPanel>
                                         </Border>
 

@@ -64,7 +64,7 @@ The panel remembers separate conversations per open document for the current ses
 | `Ctrl+B` | Toggle Thumbnail Sidebar |
 | `G` | Jump to page number |
 | `Space` + Drag / `Shift` + Middle-Drag | Hand pan |
-| Middle-click | Start/stop browser-style autoscroll (move away from the anchor to scroll faster) |
+| Middle-click | Start/stop browser-style autoscroll (only when enabled in Settings) |
 | `Shift+Wheel` | Horizontal scroll |
 | `PageUp` / `PageDown` / `Home` / `End` | Navigate document |
 | `F11` | Toggle Fullscreen |
@@ -74,7 +74,7 @@ The panel remembers separate conversations per open document for the current ses
 
 - **Drag-and-drop** any PDF onto the window
 - **Double-click** toggles between Fit Width and 135% zoom
-- **Browser-style middle-click autoscroll**: middle-click in a PDF or Markdown document to drop a scroll anchor, then move the pointer away from it to scroll in that direction; the farther you move, the faster it glides. Click again, scroll the wheel, or press `Esc` to stop.
+- **Browser-style middle-click autoscroll**: middle-click in a PDF or Markdown document to drop a scroll anchor, then move the pointer away from it to scroll in that direction; the farther you move, the faster it glides. Click again, scroll the wheel, or press `Esc` to stop. Auto-scroll is opt-in: enable it in **Settings → Auto-Scroll** to show the toolbar button and activate the `A` shortcut and middle-click gesture.
 - **Resume state**: remembers last-read page, zoom level, rotation, sidebar state, and dark reading mode per file.
 
 ## State & Storage
@@ -113,6 +113,12 @@ dotnet run -c Release
 
 # Or pass a PDF path directly on launch
 dotnet run -c Release -- "C:\path\to\document.pdf"
+
+# Or use the build script
+.\build.ps1                  # Release build
+.\build.ps1 -Clean           # Remove bin/, obj/, publish/ then build
+.\build.ps1 -Publish         # Self-contained single-file win-x64 release in publish\win-x64
+.\build.ps1 -Configuration Debug -Run
 ```
 
 ## Project Structure
@@ -125,6 +131,7 @@ SnappyPdfViewer/
 ├── Models/                          # PdfModels, ChatModels, DocumentTextSource, PdfNavigationHistory
 ├── Services/                        # PdfDocumentEngine, PageCacheService, Ollama services, etc.
 ├── app-icon.ico / app-icon.svg      # Application icon
+├── build.ps1                        # Build / publish / run script
 ├── docs/                            # Guides and technical reference
 └── SnappyPdfViewer.csproj           # .NET 8 WPF project
 ```
