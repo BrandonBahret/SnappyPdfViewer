@@ -12,6 +12,9 @@ namespace SnappyPdfViewer.Services;
 public readonly record struct PageChar(char Char, Rect NormalizedRect);
 public readonly record struct InternalPageLink(Rect NormalizedRect, int DestinationPageIndex, Point? DestinationPoint);
 
+/// <summary>An unfiltered BGRA32 page raster owned by the caller until released back to the engine pool.</summary>
+internal readonly record struct RawPageRaster(byte[] Pixels, int Width, int Height, int Stride, int ByteLength);
+
 /// <summary>
 /// Thread-safe direct PDFium wrapper (using pdfium.dll bundled by Docnet.Core).
 /// Opens the document ONCE via FPDF_LoadMemDocument64 with an LRU cache of 8 open page handles,
@@ -167,6 +170,30 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
         bool invertColors,
         DarkFilterSettings? darkFilter = null)
     {
+        var raw = RenderRawPage(pageIndex, scaleFactor, rotationDegrees);
+        if (raw is not { } raster) return null;
+        try
+        {
+            if (invertColors)
+            {
+                DarkFilterProcessor.Apply(raster.Pixels, raster.Pixels, raster.ByteLength, darkFilter);
+            }
+
+            var bitmap = CreateBitmap(raster.Pixels, raster.Width, raster.Height, raster.Stride);
+            return (bitmap, (long)raster.ByteLength);
+        }
+        finally
+        {
+            ReturnBuffer(raster.Pixels);
+        }
+    }
+
+    /// <summary>
+    /// Rasterizes an unfiltered BGRA32 page through PDFium. The returned pixel buffer comes from
+    /// the engine's pool and must be returned with <see cref="ReleaseRawBuffer"/> when no longer needed.
+    /// </summary>
+    internal RawPageRaster? RenderRawPage(int pageIndex, double scaleFactor, int rotationDegrees)
+    {
         if (_disposed || pageIndex < 0 || pageIndex >= _pageCount)
             return null;
 
@@ -197,8 +224,9 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
         int stride = width * 4;
         int byteLength = checked(stride * height);
         // Rent an exact-size pooled buffer: multi-megabyte page buffers otherwise land on the
-        // LOH every page and trigger GC pauses while the user is scrolling.
+        // LOH every page and trigger GC pauses while the user is scrolling or dragging sliders.
         byte[] rawBgra = RentBuffer(byteLength);
+        bool rendered = false;
         try
         {
             lock (Gate)
@@ -225,28 +253,49 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
                 }
             }
 
-            if (invertColors)
-            {
-                FlattenAndApplyDarkFilter(rawBgra, byteLength, darkFilter);
-            }
-
-            var bitmap = BitmapSource.Create(
-                width,
-                height,
-                96,
-                96,
-                PixelFormats.Bgr32,
-                palette: null,
-                pixels: rawBgra,
-                stride: stride);
-
-            bitmap.Freeze();
-            return (bitmap, (long)byteLength);
+            rendered = true;
+            return new RawPageRaster(rawBgra, width, height, stride, byteLength);
         }
         finally
         {
-            ReturnBuffer(rawBgra);
+            if (!rendered) ReturnBuffer(rawBgra);
         }
+    }
+
+    /// <summary>
+    /// Applies the dark filter to an already rasterized raw page. This avoids re-running PDFium
+    /// for every dark-mode slider tick: only the cheap pixel transform runs per filter change.
+    /// </summary>
+    internal (BitmapSource Bitmap, long EstimatedBytes)? FilterRawPage(RawPageRaster raw, DarkFilterSettings? darkFilter)
+    {
+        byte[] filtered = RentBuffer(raw.ByteLength);
+        try
+        {
+            DarkFilterProcessor.Apply(raw.Pixels, filtered, raw.ByteLength, darkFilter);
+            var bitmap = CreateBitmap(filtered, raw.Width, raw.Height, raw.Stride);
+            return (bitmap, (long)raw.ByteLength);
+        }
+        finally
+        {
+            ReturnBuffer(filtered);
+        }
+    }
+
+    internal void ReleaseRawBuffer(byte[] buffer) => ReturnBuffer(buffer);
+
+    private static BitmapSource CreateBitmap(byte[] pixels, int width, int height, int stride)
+    {
+        var bitmap = BitmapSource.Create(
+            width,
+            height,
+            96,
+            96,
+            PixelFormats.Bgr32,
+            palette: null,
+            pixels: pixels,
+            stride: stride);
+        bitmap.Freeze();
+        return bitmap;
     }
 
     private byte[] RentBuffer(int length)
@@ -512,108 +561,6 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
         {
             _dataPin.Free();
             _dataPinned = false;
-        }
-    }
-
-    private static void FlattenAndApplyDarkFilter(
-        byte[] bgra,
-        int byteLength,
-        DarkFilterSettings? settings)
-    {
-        var filter = settings ?? DarkFilterSettings.PresetGraphite();
-        int minOut = Math.Clamp(filter.BackgroundLevel, 0, 80);
-        int maxOut = Math.Clamp(filter.TextLevel, Math.Max(minOut + 40, 150), 255);
-        double range = maxOut - minOut;
-        double contrast = Math.Clamp(filter.Contrast, 0.6, 1.6);
-        double warmth = Math.Clamp(filter.Warmth, 0.0, 1.0);
-        bool grayscale = filter.Grayscale;
-
-        // Luminance mapping table, shared by neutral and chromatic pixels.
-        var lut = new byte[256];
-        for (int v = 0; v < 256; v++)
-        {
-            double inv = (255 - v) / 255.0;
-            double contrasted = ((inv - 0.5) * contrast) + 0.5;
-            if (contrasted < 0) contrasted = 0;
-            else if (contrasted > 1) contrasted = 1;
-            lut[v] = (byte)Math.Round(minOut + contrasted * range);
-        }
-
-        // Integer fixed-point warmth multipliers avoid floating point in the pixel loop.
-        bool applyWarmth = warmth > 0.001;
-        int rMul = (int)Math.Round((1.0 + warmth * 0.12) * 256.0);
-        int gMul = (int)Math.Round((1.0 - warmth * 0.02) * 256.0);
-        int bMul = (int)Math.Round((1.0 - warmth * 0.30) * 256.0);
-
-        // For chromatic pixels, the original HSL-style transform simplifies exactly to:
-        //   out = lut[L] + (2*c - sum) * f(L) / (2 * (255 - |sum - 255|)),  sum = max + min
-        // Precompute a fixed-point multiplier per possible sum (0..510) so the pixel loop
-        // needs no divisions, only a multiply and shift.
-        var chromaScale = new int[511];
-        for (int sum = 0; sum <= 510; sum++)
-        {
-            int l = sum >> 1;
-            int m = lut[l];
-            int f = 255 - Math.Abs(2 * m - 255);
-            int den = 255 - Math.Abs(sum - 255);
-            chromaScale[sum] = den > 0 ? (f << 16) / (2 * den) : 0;
-        }
-
-        int limit = Math.Min(byteLength, bgra.Length);
-        for (int i = 0; i < limit; i += 4)
-        {
-            int b = bgra[i];
-            int g = bgra[i + 1];
-            int r = bgra[i + 2];
-
-            if (grayscale || (r == g && g == b))
-            {
-                int luma = grayscale ? ((r * 77 + g * 150 + b * 29) >> 8) : r;
-                int mapped = lut[luma];
-                r = mapped;
-                g = mapped;
-                b = mapped;
-            }
-            else
-            {
-                int maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
-                int minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
-                int sum = maxC + minC;
-                int delta = maxC - minC;
-                int l = sum >> 1;
-
-                if (delta <= 6)
-                {
-                    int mapped = lut[l];
-                    r = mapped;
-                    g = mapped;
-                    b = mapped;
-                }
-                else
-                {
-                    int target = lut[l];
-                    int sc = chromaScale[sum];
-                    const int Half = 1 << 15;
-                    int rn = (2 * r - sum) * sc;
-                    int gn = (2 * g - sum) * sc;
-                    int bn = (2 * b - sum) * sc;
-                    r = target + ((rn + Half) >> 16);
-                    g = target + ((gn + Half) >> 16);
-                    b = target + ((bn + Half) >> 16);
-                }
-            }
-
-            if (applyWarmth)
-            {
-                r = (r * rMul) >> 8;
-                g = (g * gMul) >> 8;
-                b = (b * bMul) >> 8;
-            }
-
-            bgra[i] = (byte)(b < 0 ? 0 : (b > 255 ? 255 : b));
-            bgra[i + 1] = (byte)(g < 0 ? 0 : (g > 255 ? 255 : g));
-            bgra[i + 2] = (byte)(r < 0 ? 0 : (r > 255 ? 255 : r));
-            bgra[i + 3] = 255;
         }
     }
 

@@ -285,50 +285,67 @@
                         <Popup x:Name="DarkSettingsPopup"
                                PlacementTarget="{Binding ElementName=DarkSettingsToggle}"
                                Placement="Bottom"
-                               HorizontalOffset="-226"
-                               VerticalOffset="6"
+                               HorizontalOffset="-284"
+                               VerticalOffset="-22"
                                StaysOpen="False"
                                AllowsTransparency="True"
                                Closed="DarkSettingsPopup_Closed">
                             <Border Background="#202226"
-                                    BorderBrush="#363941"
+                                    BorderBrush="#3A3E47"
                                     BorderThickness="1"
-                                    CornerRadius="10"
-                                    Padding="18,16"
-                                    Width="264"
-                                    Margin="8">
+                                    CornerRadius="3"
+                                    Padding="20,18"
+                                    Width="296"
+                                    Margin="36">
                                 <Border.Effect>
-                                    <DropShadowEffect Color="Black" BlurRadius="22" ShadowDepth="6" Opacity="0.45" />
+                                    <!-- Margin must exceed BlurRadius + ShadowDepth, otherwise the
+                                         popup window clips the shadow with a hard straight edge. -->
+                                    <DropShadowEffect Color="Black" BlurRadius="20" ShadowDepth="4" Opacity="0.45" />
                                 </Border.Effect>
                                 <StackPanel>
+                                    <Grid Margin="0,0,0,12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Width="32" Height="32" CornerRadius="3" Background="#2B3544" Margin="0,0,11,0">
+                                            <Path Data="M2,5 H14 M2,11 H14 M5,2.5 V7.5 M10.5,8.5 V13.5"
+                                                  Stroke="{StaticResource AccentBrush}"
+                                                  StrokeThickness="1.35"
+                                                  StrokeStartLineCap="Round"
+                                                  StrokeEndLineCap="Round"
+                                                  Width="15" Height="15"
+                                                  Stretch="Uniform"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center" />
+                                        </Border>
+                                        <TextBlock Grid.Column="1" Text="Quick settings"
+                                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                                   FontSize="15" FontWeight="SemiBold"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+
                                     <!-- Markdown Styling quick controls (shown when viewing .md files) -->
                                     <StackPanel x:Name="MdQuickStyleSection" Visibility="Collapsed">
-                                        <TextBlock Text="Markdown style"
-                                                   Foreground="{StaticResource TextPrimaryBrush}"
-                                                   FontSize="15"
-                                                   FontWeight="SemiBold"
-                                                   Margin="0,0,0,10" />
-
-                                        <TextBlock Text="Theme or custom CSS"
-                                                   Foreground="{StaticResource TextMutedBrush}"
-                                                   FontSize="12"
-                                                   Margin="0,0,0,4" />
+                                        <TextBlock Text="THEME" Style="{StaticResource QuickSectionLabelStyle}" />
                                         <ComboBox x:Name="QuickMdThemeCombo"
                                                   Style="{StaticResource DarkComboBoxStyle}"
-                                                  Height="30"
+                                                  Height="31"
                                                   Margin="0,0,0,8"
                                                   SelectionChanged="QuickMdThemeCombo_SelectionChanged" />
 
-                                        <Button Style="{StaticResource PresetButtonStyle}"
+                                        <Button Style="{StaticResource QuickSquareButtonStyle}"
                                                 Content="Import .css…"
                                                 Padding="10,6"
-                                                Margin="0,0,0,12"
+                                                Margin="0,0,0,14"
                                                 HorizontalAlignment="Stretch"
                                                 Click="ImportCss_Click" />
 
-                                        <DockPanel Margin="0,0,0,3">
-                                            <TextBlock Text="Font size" Foreground="{StaticResource TextMutedBrush}" FontSize="12" />
-                                            <TextBlock x:Name="QuickMdFontVal" Text="15 px" Foreground="{StaticResource TextMutedBrush}" FontSize="12" HorizontalAlignment="Right" />
+                                        <DockPanel Margin="0,0,0,2">
+                                            <Border DockPanel.Dock="Right" Background="#26292F" BorderBrush="#343842" BorderThickness="1" CornerRadius="3" Padding="6,1" MinWidth="42">
+                                                <TextBlock x:Name="QuickMdFontVal" Text="15 px" Style="{StaticResource QuickValueTextStyle}" />
+                                            </Border>
+                                            <TextBlock Text="Font size" Style="{StaticResource QuickSliderLabelStyle}" />
                                         </DockPanel>
                                         <Slider x:Name="QuickMdFontSlider"
                                                 Style="{StaticResource ModernSliderStyle}"
@@ -336,157 +353,134 @@
                                                 Margin="0,0,0,10"
                                                 ValueChanged="QuickMdSlider_ValueChanged" />
 
-                                        <DockPanel Margin="0,0,0,3">
-                                            <TextBlock Text="Column width" Foreground="{StaticResource TextMutedBrush}" FontSize="12" />
-                                            <TextBlock x:Name="QuickMdWidthVal" Text="820 px" Foreground="{StaticResource TextMutedBrush}" FontSize="12" HorizontalAlignment="Right" />
+                                        <DockPanel Margin="0,0,0,2">
+                                            <Border DockPanel.Dock="Right" Background="#26292F" BorderBrush="#343842" BorderThickness="1" CornerRadius="3" Padding="6,1" MinWidth="46">
+                                                <TextBlock x:Name="QuickMdWidthVal" Text="820 px" Style="{StaticResource QuickValueTextStyle}" />
+                                            </Border>
+                                            <TextBlock Text="Column width" Style="{StaticResource QuickSliderLabelStyle}" />
                                         </DockPanel>
                                         <Slider x:Name="QuickMdWidthSlider"
                                                 Style="{StaticResource ModernSliderStyle}"
                                                 Minimum="560" Maximum="1400" TickFrequency="20" IsSnapToTickEnabled="True"
-                                                Margin="0,0,0,10"
+                                                Margin="0,0,0,12"
                                                 ValueChanged="QuickMdSlider_ValueChanged" />
 
                                         <CheckBox x:Name="QuickMdCenterCheck"
+                                                  Style="{StaticResource SettingsCheckBoxStyle}"
                                                   Content="Center content"
-                                                  Foreground="{StaticResource TextPrimaryBrush}"
                                                   FontSize="12.5"
-                                                  Margin="0,0,0,12"
+                                                  Margin="0,0,0,4"
                                                   Click="MdCenterCheck_Click" />
                                     </StackPanel>
 
                                     <StackPanel x:Name="PdfQuickDarkSection">
-                                    <TextBlock Text="Dark mode"
-                                               Foreground="{StaticResource TextPrimaryBrush}"
-                                               FontSize="15"
-                                               FontWeight="SemiBold"
-                                               Margin="0,0,0,12" />
+                                    <TextBlock Text="DARK MODE" Style="{StaticResource QuickSectionLabelStyle}" />
 
-                                    <TextBlock Text="Page brightness"
-                                               Foreground="{StaticResource TextMutedBrush}"
-                                               FontSize="12.5"
-                                               Margin="0,0,0,3" />
+                                    <DockPanel Margin="0,0,0,2">
+                                        <Border DockPanel.Dock="Right" Background="#26292F" BorderBrush="#343842" BorderThickness="1" CornerRadius="3" Padding="6,1" MinWidth="38">
+                                            <TextBlock x:Name="BgLevelValue" Text="24" Style="{StaticResource QuickValueTextStyle}" />
+                                        </Border>
+                                        <TextBlock Text="Page brightness" Style="{StaticResource QuickSliderLabelStyle}" />
+                                    </DockPanel>
                                     <Slider x:Name="BgLevelSlider"
                                             Style="{StaticResource ModernSliderStyle}"
                                             Minimum="0"
                                             Maximum="80"
                                             TickFrequency="1"
                                             IsSnapToTickEnabled="True"
-                                            Margin="0,0,0,10"
+                                            ToolTip="Page background brightness · 0 = black, 80 = soft slate"
+                                            Margin="0,0,0,8"
                                             ValueChanged="DarkFilterSlider_ValueChanged" />
 
-                                    <TextBlock Text="Text brightness"
-                                               Foreground="{StaticResource TextMutedBrush}"
-                                               FontSize="12.5"
-                                               Margin="0,0,0,3" />
+                                    <DockPanel Margin="0,0,0,2">
+                                        <Border DockPanel.Dock="Right" Background="#26292F" BorderBrush="#343842" BorderThickness="1" CornerRadius="3" Padding="6,1" MinWidth="38">
+                                            <TextBlock x:Name="TextLevelValue" Text="228" Style="{StaticResource QuickValueTextStyle}" />
+                                        </Border>
+                                        <TextBlock Text="Text brightness" Style="{StaticResource QuickSliderLabelStyle}" />
+                                    </DockPanel>
                                     <Slider x:Name="TextLevelSlider"
                                             Style="{StaticResource ModernSliderStyle}"
                                             Minimum="150"
                                             Maximum="255"
                                             TickFrequency="1"
                                             IsSnapToTickEnabled="True"
-                                            Margin="0,0,0,10"
+                                            ToolTip="Text brightness · 150 = dim, 255 = bright"
+                                            Margin="0,0,0,8"
                                             ValueChanged="DarkFilterSlider_ValueChanged" />
 
-                                    <TextBlock Text="Warmth"
-                                               Foreground="{StaticResource TextMutedBrush}"
-                                               FontSize="12.5"
-                                               Margin="0,0,0,3" />
+                                    <DockPanel Margin="0,0,0,2">
+                                        <Border DockPanel.Dock="Right" Background="#26292F" BorderBrush="#343842" BorderThickness="1" CornerRadius="3" Padding="6,1" MinWidth="38">
+                                            <TextBlock x:Name="WarmthValue" Text="25%" Style="{StaticResource QuickValueTextStyle}" />
+                                        </Border>
+                                        <TextBlock Text="Warmth" Style="{StaticResource QuickSliderLabelStyle}" />
+                                    </DockPanel>
                                     <Slider x:Name="WarmthSlider"
                                             Style="{StaticResource ModernSliderStyle}"
                                             Minimum="0.0"
                                             Maximum="1.0"
                                             SmallChange="0.05"
                                             LargeChange="0.1"
-                                            Margin="0,0,0,12"
+                                            ToolTip="Warmth · 0% = neutral, 100% = warm amber"
+                                            Margin="0,0,0,10"
                                             ValueChanged="DarkFilterSlider_ValueChanged" />
 
                                     <CheckBox x:Name="KeepColorsCheckBox"
+                                              Style="{StaticResource SettingsCheckBoxStyle}"
                                               Content="Keep original colors"
-                                              Foreground="{StaticResource TextPrimaryBrush}"
-                                              FontSize="13"
-                                              Margin="0,0,0,14"
-                                              Click="KeepColorsCheckBox_Click" />
-
-                                    <UniformGrid Columns="3">
-                                        <Button Style="{StaticResource PresetButtonStyle}"
-                                                Content="Black"
-                                                Margin="0,0,4,0"
-                                                Click="PresetBlack_Click" />
-                                        <Button Style="{StaticResource PresetButtonStyle}"
-                                                Content="Graphit"
-                                                Margin="2,0,2,0"
-                                                Click="PresetGraphite_Click" />
-                                        <Button Style="{StaticResource PresetButtonStyle}"
-                                                Content="Sepia"
-                                                Margin="4,0,0,0"
-                                                Click="PresetSepia_Click" />
-                                    </UniformGrid>
-
-                                    <Rectangle Height="1" Fill="#32353D" Margin="0,14,0,12" />
-
-                                    <CheckBox x:Name="PageShadowCheckBox"
-                                              Content="Page drop shadow"
-                                              Foreground="{StaticResource TextPrimaryBrush}"
-                                              FontSize="12.5"
-                                              Margin="0,0,0,8"
-                                              Click="ReaderFeatureCheckBox_Click" />
-
-                                    <CheckBox x:Name="PageOutlineCheckBox"
-                                              Content="Active page outline"
-                                              Foreground="{StaticResource TextPrimaryBrush}"
-                                              FontSize="12.5"
-                                              Margin="0,0,0,8"
-                                              Click="ReaderFeatureCheckBox_Click" />
-
-                                    <DockPanel Margin="0,0,0,3">
-                                        <TextBlock Text="Outline opacity"
-                                                   Foreground="{StaticResource TextMutedBrush}"
-                                                   FontSize="12"
-                                                   DockPanel.Dock="Left" />
-                                        <TextBlock x:Name="OutlineOpacityValue"
-                                                   Text="55%"
-                                                   Foreground="{StaticResource TextMutedBrush}"
-                                                   FontSize="12"
-                                                   HorizontalAlignment="Right"
-                                                   DockPanel.Dock="Right" />
-                                    </DockPanel>
-                                    <Slider x:Name="OutlineOpacitySlider"
-                                            Style="{StaticResource ModernSliderStyle}"
-                                            Minimum="0"
-                                            Maximum="100"
-                                            TickFrequency="1"
-                                            IsSnapToTickEnabled="True"
-                                            Margin="0,0,0,12"
-                                            ValueChanged="OutlineOpacitySlider_ValueChanged" />
-                                    </StackPanel>
-
-                                    <CheckBox x:Name="SmoothScrollCheckBox"
-                                              Content="Smooth glide scrolling"
-                                              Foreground="{StaticResource TextPrimaryBrush}"
-                                              FontSize="12.5"
-                                              Margin="0,0,0,8"
-                                              Click="ReaderFeatureCheckBox_Click" />
-
-                                    <CheckBox x:Name="QuickVSyncCheck"
-                                              Content="VSync"
-                                              Foreground="{StaticResource TextPrimaryBrush}"
-                                              FontSize="12.5"
-                                              Margin="0,0,0,8"
-                                              Click="VSyncCheck_Click" />
-
-                                    <CheckBox x:Name="QuickPerfOverlayCheck"
-                                              Content="Performance overlay"
-                                              Foreground="{StaticResource TextPrimaryBrush}"
                                               FontSize="12.5"
                                               Margin="0,0,0,12"
-                                              Click="PerfOverlayCheck_Click" />
+                                              Click="KeepColorsCheckBox_Click" />
+
+                                    <TextBlock Text="PRESET" Style="{StaticResource QuickSectionLabelStyle}" Margin="0,0,0,6" />
+                                    <Border Background="#17191D" BorderBrush="#2E323A" BorderThickness="1" CornerRadius="3" Padding="3">
+                                        <UniformGrid Columns="3">
+                                            <Button x:Name="PresetBlackButton"
+                                                    Style="{StaticResource PresetSegmentButtonStyle}"
+                                                    ToolTip="Pure black background, neutral tone"
+                                                    Click="PresetBlack_Click">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Ellipse Width="10" Height="10" Fill="#030304" Stroke="#4A505C" StrokeThickness="1" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                                    <TextBlock Text="Black" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button x:Name="PresetGraphiteButton"
+                                                    Style="{StaticResource PresetSegmentButtonStyle}"
+                                                    ToolTip="Soft graphite background, slight warmth"
+                                                    Click="PresetGraphite_Click">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Ellipse Width="10" Height="10" Fill="#1D1C1A" Stroke="#4A505C" StrokeThickness="1" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                                    <TextBlock Text="Graphite" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button x:Name="PresetSepiaButton"
+                                                    Style="{StaticResource PresetSegmentButtonStyle}"
+                                                    ToolTip="Warm sepia tone, grayscale"
+                                                    Click="PresetSepia_Click">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Ellipse Width="10" Height="10" Fill="#292016" Stroke="#6B5B3E" StrokeThickness="1" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                                    <TextBlock Text="Sepia" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                        </UniformGrid>
+                                    </Border>
+
+                                    </StackPanel>
+
+                                    <Rectangle Height="1" Fill="#2F333B" Margin="0,12,0,12" />
 
                                     <!-- Jump to full Settings page -->
-                                    <Button Style="{StaticResource PresetButtonStyle}"
-                                            Content="All settings…  (Ctrl+Shift+,)"
-                                            Padding="10,7"
+                                    <Button Style="{StaticResource QuickSquareButtonStyle}"
+                                            Padding="12,8"
                                             HorizontalAlignment="Stretch"
-                                            Click="OpenFullSettings_Click" />
+                                            ToolTip="Open all settings (Ctrl+Shift+,)"
+                                            Click="OpenFullSettings_Click">
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                            <TextBlock Text="All settings" VerticalAlignment="Center" />
+                                            <Border Background="#22242A" BorderBrush="#3A3E46" BorderThickness="1" CornerRadius="3" Padding="5,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="Ctrl+Shift+," Foreground="{StaticResource TextMutedBrush}" FontSize="10.5" />
+                                            </Border>
+                                        </StackPanel>
+                                    </Button>
                                 </StackPanel>
                             </Border>
                         </Popup>

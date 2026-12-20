@@ -351,6 +351,24 @@ public sealed class PdfCanvasControl : FrameworkElement
         double baseTargetX = _isAnimatingScroll ? _targetScrollX : _scrollX;
         double baseTargetY = _isAnimatingScroll ? _targetScrollY : _scrollY;
 
+        // Reversing direction mid-glide: stop dead instantly instead of bleeding momentum.
+        // Zero the velocity and discard the pending glide on that axis, so the new delta
+        // applies from the current position and motion reverses on the very next frame.
+        // Checked per axis: a horizontal reversal must not kill a vertical glide (or vice versa).
+        if (_isAnimatingScroll)
+        {
+            if (ReversesGlide(deltaX, baseTargetX - _scrollX, _velocityX))
+            {
+                _velocityX = 0;
+                baseTargetX = _scrollX;
+            }
+            if (ReversesGlide(deltaY, baseTargetY - _scrollY, _velocityY))
+            {
+                _velocityY = 0;
+                baseTargetY = _scrollY;
+            }
+        }
+
         double nextTargetX = ClampScrollX(baseTargetX + deltaX);
         double nextTargetY = ClampScrollY(baseTargetY + deltaY);
 
@@ -359,11 +377,19 @@ public sealed class PdfCanvasControl : FrameworkElement
         _targetScrollX = nextTargetX;
         _targetScrollY = nextTargetY;
 
-        // If user reverses direction mid-glide, bleed opposing momentum for crisp responsiveness.
-        if ((deltaY > 0 && _velocityY < 0) || (deltaY < 0 && _velocityY > 0)) _velocityY *= 0.2;
-        if ((deltaX > 0 && _velocityX < 0) || (deltaX < 0 && _velocityX > 0)) _velocityX *= 0.2;
-
         StartScrollAnimation();
+    }
+
+    /// <summary>
+    /// True when an incoming scroll delta opposes an in-flight glide on one axis. Pending
+    /// travel (target - position) is checked alongside velocity so a reversal arriving
+    /// before the first frame has built up speed still stops instantly.
+    /// </summary>
+    private static bool ReversesGlide(double delta, double pending, double velocity)
+    {
+        if (delta == 0) return false;
+        double direction = delta > 0 ? 1.0 : -1.0;
+        return direction * pending < -StopEpsilonPx || direction * velocity < -StopVelocityPx;
     }
 
     public void ScrollToPage(int pageIndex, bool immediate = false)
@@ -530,22 +556,20 @@ public sealed class PdfCanvasControl : FrameworkElement
 
     public void SetDarkFilter(DarkFilterSettings settings, bool immediate = false)
     {
+        int previousSignature = _darkFilter.ComputeSignature();
         _darkFilter = settings.Clone();
+        int newSignature = _darkFilter.ComputeSignature();
+        if (newSignature == previousSignature) return;
+
         UpdateFilterSignature();
         if (!_invertColors) return;
 
-        if (immediate)
-        {
-            _renderDebounceTimer.Stop();
-            ScheduleVisibleRenders();
-            InvalidateVisual();
-        }
-        else
-        {
-            // Debounce slider drags so PDFium updates smoothly without queuing dozens of redundant renders.
-            _renderDebounceTimer.Stop();
-            _renderDebounceTimer.Start();
-        }
+        // Dark-filter changes do not need the zoom raster debounce: the raw page rasters are
+        // already cached, so the worker only re-tones pixels and live slider drags update
+        // continuously instead of waiting for the drag to pause.
+        _renderDebounceTimer.Stop();
+        ScheduleVisibleRenders();
+        if (immediate) InvalidateVisual();
     }
 
     public void SetSmoothScrolling(bool enabled) => _smoothScrolling = enabled;

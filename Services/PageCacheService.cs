@@ -39,6 +39,13 @@ public sealed class PageCacheService : IDisposable
     private long _thumbCacheBytes;
     private long _accessTick;
 
+    // Unfiltered page rasters for dark reading mode. Keeping these separate from the filtered
+    // bitmap cache means a dark-filter slider tick only re-runs the cheap pixel transform;
+    // PDFium rasterization happens once per page/scale/rotation instead of once per tick.
+    private readonly Dictionary<RawPageKey, CachedRawPage> _rawCache = new();
+    private long _rawCacheBytes;
+    private long _rawCacheBudgetBytes = 128L * 1024 * 1024;
+
     private readonly HashSet<PageCacheKey> _inFlight = new();
     private readonly List<RenderRequest> _pendingQueue = new();
     private readonly SemaphoreSlim _signal = new(0);
@@ -80,13 +87,20 @@ public sealed class PageCacheService : IDisposable
 
     public void Configure(int cacheLimitMb, int prefetchAheadPages)
     {
-        Volatile.Write(ref _maxPageCacheBytes, Math.Clamp(cacheLimitMb, 64, 1024) * 1024L * 1024L);
+        long pageBudget = Math.Clamp(cacheLimitMb, 64, 1024) * 1024L * 1024L;
+        Volatile.Write(ref _maxPageCacheBytes, pageBudget);
+        // Raw sources share the configured memory envelope: half the page budget, capped so
+        // large cache settings do not double RAM use just for unfiltered source pixels.
+        Volatile.Write(ref _rawCacheBudgetBytes, Math.Clamp(pageBudget / 2, 24L * 1024 * 1024, 128L * 1024 * 1024));
         _prefetchAheadCount = Math.Clamp(prefetchAheadPages, 1, 10);
         _lastRequestedGen = -1;
+        List<byte[]>? releaseRaw;
         lock (_cacheLock)
         {
             EvictIfNeeded(RenderTier.Page);
+            releaseRaw = EvictRawIfNeededLocked();
         }
+        ReleaseRawBuffers(releaseRaw);
     }
 
     public PageCacheStats GetStats()
@@ -123,13 +137,16 @@ public sealed class PageCacheService : IDisposable
         {
             _pendingQueue.Clear();
         }
+        List<byte[]>? releaseRaw;
         lock (_cacheLock)
         {
             _pageCache.Clear();
             _thumbCache.Clear();
             _pageCacheBytes = 0;
             _thumbCacheBytes = 0;
+            releaseRaw = ClearRawCacheLocked();
         }
+        ReleaseRawBuffers(releaseRaw);
         Interlocked.Exchange(ref _completedRenders, 0);
         Volatile.Write(ref _lastRenderMs, 0);
         Volatile.Write(ref _averageRenderMs, 0);
@@ -239,6 +256,7 @@ public sealed class PageCacheService : IDisposable
             rotationDegrees != _currentRotation ||
             invertColors != _currentInvertColors ||
             filterSig != _currentFilterSignature;
+        int previousFilterSig = _currentFilterSignature;
 
         _currentFirstVisible = first;
         _currentLastVisible = last;
@@ -251,6 +269,13 @@ public sealed class PageCacheService : IDisposable
             _currentFilterSignature = filterSig;
             _currentFilter = darkFilter.Clone();
             Interlocked.Increment(ref _generation);
+            if (invertColors && filterSig != previousFilterSig)
+            {
+                // Live slider drags produce a new filter signature every tick. Keep only the
+                // active and immediately previous filter bitmaps so stale variants do not fill
+                // the cache or make eviction scan old entries on every frame.
+                PurgeObsoleteFilterEntries(filterSig, previousFilterSig);
+            }
         }
 
         // Adapt lookahead to how many pages actually fit in the cache budget. With very tight
@@ -291,8 +316,8 @@ public sealed class PageCacheService : IDisposable
         lock (_queueLock)
         {
             _pendingQueue.RemoveAll(r =>
-                r.Key.Tier == RenderTier.Page &&
-                (r.Generation != gen || r.Key.PageIndex < start - 1 || r.Key.PageIndex > end + 1));
+                r.Generation != gen ||
+                (r.Key.Tier == RenderTier.Page && (r.Key.PageIndex < start - 1 || r.Key.PageIndex > end + 1)));
 
             lock (_cacheLock)
             {
@@ -344,6 +369,40 @@ public sealed class PageCacheService : IDisposable
         return w * h * 4;
     }
 
+    private void PurgeObsoleteFilterEntries(int activeSig, int previousSig)
+    {
+        lock (_cacheLock)
+        {
+            List<PageCacheKey>? pageVictims = null;
+            foreach (var key in _pageCache.Keys)
+            {
+                if (key.InvertColors && key.FilterSignature != activeSig && key.FilterSignature != previousSig)
+                    (pageVictims ??= new List<PageCacheKey>()).Add(key);
+            }
+            if (pageVictims is not null)
+            {
+                foreach (var key in pageVictims)
+                {
+                    if (_pageCache.Remove(key, out var entry)) _pageCacheBytes -= entry.EstimatedBytes;
+                }
+            }
+
+            List<PageCacheKey>? thumbVictims = null;
+            foreach (var key in _thumbCache.Keys)
+            {
+                if (key.InvertColors && key.FilterSignature != activeSig && key.FilterSignature != previousSig)
+                    (thumbVictims ??= new List<PageCacheKey>()).Add(key);
+            }
+            if (thumbVictims is not null)
+            {
+                foreach (var key in thumbVictims)
+                {
+                    if (_thumbCache.Remove(key, out var entry)) _thumbCacheBytes -= entry.EstimatedBytes;
+                }
+            }
+        }
+    }
+
     public void RequestThumbnail(int pageIndex, int rotationDegrees, bool invertColors, DarkFilterSettings darkFilter)
     {
         if (!_engine.IsOpen || pageIndex < 0 || pageIndex >= _engine.PageCount) return;
@@ -363,6 +422,154 @@ public sealed class PageCacheService : IDisposable
         }
 
         _signal.Release();
+    }
+
+    /// <summary>
+    /// Returns a leased raw page raster, rasterizing through PDFium only on a cache miss.
+    /// Callers must pair every successful acquire with <see cref="ReleaseRawLease"/>.
+    /// </summary>
+    private CachedRawPage? AcquireRawPage(int pageIndex, int scaleBucket, int rotationDegrees, int generation)
+    {
+        var key = new RawPageKey(pageIndex, scaleBucket, rotationDegrees);
+        lock (_cacheLock)
+        {
+            if (_rawCache.TryGetValue(key, out var hit))
+            {
+                hit.LastAccessTick = ++_accessTick;
+                hit.RefCount++;
+                return hit;
+            }
+        }
+
+        var rendered = _engine.RenderRawPage(pageIndex, scaleBucket / 100.0, rotationDegrees);
+        if (rendered is null) return null;
+        var raster = rendered.Value;
+        if (generation != Volatile.Read(ref _generation))
+        {
+            _engine.ReleaseRawBuffer(raster.Pixels);
+            return null;
+        }
+        return StoreRawPage(key, raster, generation);
+    }
+
+    private CachedRawPage StoreRawPage(RawPageKey key, RawPageRaster raster, int generation)
+    {
+        List<byte[]>? release = null;
+        CachedRawPage entry;
+        lock (_cacheLock)
+        {
+            // A document reset while PDFium was rendering: use the raster for this request only
+            // and return its buffer as soon as the worker releases the temporary lease.
+            if (generation != Volatile.Read(ref _generation) || _rawCache.ContainsKey(key))
+            {
+                return new CachedRawPage(raster, 0);
+            }
+
+            bool active = IsActiveRawKey(key);
+            long budget = Volatile.Read(ref _rawCacheBudgetBytes);
+            while (_rawCacheBytes + raster.ByteLength > budget)
+            {
+                RawPageKey? victim = null;
+                long oldestTick = long.MaxValue;
+                foreach (var kv in _rawCache)
+                {
+                    if (IsActiveRawKey(kv.Key)) continue;
+                    if (kv.Value.LastAccessTick < oldestTick)
+                    {
+                        oldestTick = kv.Value.LastAccessTick;
+                        victim = kv.Key;
+                    }
+                }
+                if (victim is null) break;
+                release = RemoveRawLocked(victim.Value, release);
+            }
+
+            bool fits = _rawCacheBytes + raster.ByteLength <= budget;
+            if (active || fits)
+            {
+                // One reference is owned by the cache; the second is the worker's lease.
+                entry = new CachedRawPage(raster, ++_accessTick, initialRefCount: 2);
+                _rawCache[key] = entry;
+                _rawCacheBytes += raster.ByteLength;
+            }
+            else
+            {
+                // A prefetch raster that cannot fit beside the visible raw pages: keep it only
+                // for the current filter pass, then return its buffer to the pool.
+                entry = new CachedRawPage(raster, 0);
+            }
+        }
+
+        ReleaseRawBuffers(release);
+        return entry;
+    }
+
+    private void ReleaseRawLease(CachedRawPage entry)
+    {
+        bool release;
+        lock (_cacheLock)
+        {
+            entry.RefCount--;
+            release = entry.RefCount <= 0;
+        }
+        if (release) _engine.ReleaseRawBuffer(entry.Raster.Pixels);
+    }
+
+    private bool IsActiveRawKey(RawPageKey key) =>
+        key.ScaleBucketPercent == _currentScaleBucket &&
+        key.RotationDegrees == _currentRotation &&
+        key.PageIndex >= _currentFirstVisible &&
+        key.PageIndex <= _currentLastVisible;
+
+    private List<byte[]>? EvictRawIfNeededLocked()
+    {
+        List<byte[]>? release = null;
+        long budget = Volatile.Read(ref _rawCacheBudgetBytes);
+        while (_rawCacheBytes > budget)
+        {
+            RawPageKey? victim = null;
+            long oldestTick = long.MaxValue;
+            foreach (var kv in _rawCache)
+            {
+                if (IsActiveRawKey(kv.Key)) continue;
+                if (kv.Value.LastAccessTick < oldestTick)
+                {
+                    oldestTick = kv.Value.LastAccessTick;
+                    victim = kv.Key;
+                }
+            }
+            if (victim is null) break;
+            release = RemoveRawLocked(victim.Value, release);
+        }
+        return release;
+    }
+
+    private List<byte[]>? RemoveRawLocked(RawPageKey key, List<byte[]>? release)
+    {
+        if (!_rawCache.Remove(key, out var entry)) return release;
+        _rawCacheBytes -= entry.Raster.ByteLength;
+        entry.RefCount--;
+        if (entry.RefCount <= 0) (release ??= new List<byte[]>()).Add(entry.Raster.Pixels);
+        return release;
+    }
+
+    private List<byte[]>? ClearRawCacheLocked()
+    {
+        List<byte[]>? release = null;
+        foreach (var entry in _rawCache.Values)
+        {
+            entry.RefCount--;
+            if (entry.RefCount <= 0) (release ??= new List<byte[]>()).Add(entry.Raster.Pixels);
+        }
+        _rawCache.Clear();
+        _rawCacheBytes = 0;
+        return release;
+    }
+
+    private void ReleaseRawBuffers(List<byte[]>? buffers)
+    {
+        if (buffers is null) return;
+        foreach (var buffer in buffers) _engine.ReleaseRawBuffer(buffer);
     }
 
     /// <summary>
@@ -476,7 +683,7 @@ public sealed class PageCacheService : IDisposable
                     if (next is null) break;
 
                     var req = next.Value;
-                    if (req.Key.Tier == RenderTier.Page && req.Generation != _generation)
+                    if (req.Key.Tier == RenderTier.Page && req.Generation != Volatile.Read(ref _generation))
                     {
                         RemoveInFlight(req.Key);
                         continue;
@@ -489,24 +696,52 @@ public sealed class PageCacheService : IDisposable
                     }
 
                     long renderStart = Stopwatch.GetTimestamp();
-                    var rendered = _engine.RenderPage(
-                        req.Key.PageIndex,
-                        req.ScaleFactor,
-                        req.Key.RotationDegrees,
-                        req.Key.InvertColors,
-                        req.DarkFilter);
-
-                    RemoveInFlight(req.Key);
-
-                    if (rendered is { } result)
+                    (System.Windows.Media.Imaging.BitmapSource Bitmap, long EstimatedBytes)? rendered = null;
+                    CachedRawPage? rawLease = null;
+                    try
                     {
-                        if (req.Key.Tier == RenderTier.Page)
+                        if (req.Key.InvertColors)
                         {
-                            RecordPageRaster(Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
+                            // Dark mode reuses the unfiltered page raster: a slider tick only pays
+                            // for the pixel filter, not for another PDFium rasterization pass.
+                            rawLease = AcquireRawPage(
+                                req.Key.PageIndex,
+                                req.Key.ScaleBucketPercent,
+                                req.Key.RotationDegrees,
+                                req.Generation);
+                            if (rawLease is null) continue;
+
+                            if (req.Key.Tier == RenderTier.Page && req.Generation != Volatile.Read(ref _generation))
+                                continue;
+
+                            rendered = _engine.FilterRawPage(rawLease.Raster, req.DarkFilter);
                         }
-                        Store(req.Key, result.Bitmap, result.EstimatedBytes);
-                        PageRendered?.Invoke(req.Key, result.Bitmap);
+                        else
+                        {
+                            rendered = _engine.RenderPage(
+                                req.Key.PageIndex,
+                                req.ScaleFactor,
+                                req.Key.RotationDegrees,
+                                invertColors: false,
+                                req.DarkFilter);
+                        }
                     }
+                    finally
+                    {
+                        if (rawLease is not null) ReleaseRawLease(rawLease);
+                        RemoveInFlight(req.Key);
+                    }
+
+                    if (rendered is not { } result) continue;
+                    // Drop results whose document/style generation was superseded while rendering.
+                    if (req.Generation != Volatile.Read(ref _generation)) continue;
+
+                    if (req.Key.Tier == RenderTier.Page)
+                    {
+                        RecordPageRaster(Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
+                    }
+                    Store(req.Key, result.Bitmap, result.EstimatedBytes);
+                    PageRendered?.Invoke(req.Key, result.Bitmap);
                 }
             }
         }
@@ -562,8 +797,30 @@ public sealed class PageCacheService : IDisposable
         _cts.Cancel();
         _signal.Release();
         try { _workerTask.Wait(TimeSpan.FromSeconds(1)); } catch { }
+        List<byte[]>? releaseRaw;
+        lock (_cacheLock)
+        {
+            releaseRaw = ClearRawCacheLocked();
+        }
+        ReleaseRawBuffers(releaseRaw);
         _cts.Dispose();
         _signal.Dispose();
+    }
+
+    private readonly record struct RawPageKey(int PageIndex, int ScaleBucketPercent, int RotationDegrees);
+
+    private sealed class CachedRawPage
+    {
+        public CachedRawPage(RawPageRaster raster, long tick, int initialRefCount = 1)
+        {
+            Raster = raster;
+            LastAccessTick = tick;
+            RefCount = initialRefCount;
+        }
+
+        public RawPageRaster Raster { get; }
+        public long LastAccessTick { get; set; }
+        public int RefCount { get; set; } // one cache reference plus one per active lease
     }
 
     private readonly record struct RenderRequest(

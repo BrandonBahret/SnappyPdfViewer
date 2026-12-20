@@ -42,6 +42,17 @@ public partial class MainWindow : Window
     private bool _suppressMdSettingsEvents;
     private bool _suppressOutlineStateSave;
 
+    // Dark-filter drags update the page preview live, but persist state and refresh the
+    // thumbnail strip only after the drag settles so disk I/O and thumbnail jobs never
+    // compete with the live page updates.
+    private readonly DispatcherTimer _darkFilterSaveTimer;
+    private readonly DispatcherTimer _thumbnailRefreshTimer;
+    private bool _presetBlackActive;
+    private bool _presetGraphiteActive;
+    private bool _presetSepiaActive;
+    private Brush? _presetActiveBackground;
+    private Brush? _presetAccentBorder;
+
     private bool _isMarkdownOpen;
     private string? _currentMarkdownPath;
     private string _currentMarkdownText = string.Empty;
@@ -109,6 +120,25 @@ public partial class MainWindow : Window
     public MainWindow(string? initialFile = null)
     {
         InitializeComponent();
+
+        _darkFilterSaveTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(250)
+        };
+        _darkFilterSaveTimer.Tick += (_, _) =>
+        {
+            _darkFilterSaveTimer.Stop();
+            _recentFiles.Save();
+        };
+        _thumbnailRefreshTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(140)
+        };
+        _thumbnailRefreshTimer.Tick += (_, _) =>
+        {
+            _thumbnailRefreshTimer.Stop();
+            RefreshThumbnailImages();
+        };
 
         _sliderResetPairs = new (Button Button, Slider Slider)[]
         {
@@ -186,7 +216,6 @@ public partial class MainWindow : Window
         PdfCanvas.SetDarkFilter(savedFilter, immediate: true);
         PdfCanvas.SetInvertColors(darkMode);
 
-        SyncReaderFeatureControls();
         PdfCanvas.SetSmoothScrolling(_recentFiles.State.SmoothScrolling);
         PdfCanvas.SetShowPageShadow(_recentFiles.State.ShowPageShadow);
         PdfCanvas.SetShowActiveOutline(_recentFiles.State.ShowActiveOutline);
@@ -916,6 +945,48 @@ public partial class MainWindow : Window
         WarmthSlider.Value = Math.Clamp(filter.Warmth, 0.0, 1.0);
         KeepColorsCheckBox.IsChecked = !filter.Grayscale;
         _suppressFilterEvents = false;
+        UpdateDarkValueLabels(filter);
+        UpdatePresetHighlight(filter);
+    }
+
+    private void UpdateDarkValueLabels(DarkFilterSettings filter)
+    {
+        SetTextIfChanged(BgLevelValue, Math.Clamp(filter.BackgroundLevel, 0, 80).ToString());
+        SetTextIfChanged(TextLevelValue, Math.Clamp(filter.TextLevel, 150, 255).ToString());
+        SetTextIfChanged(WarmthValue, $"{(int)Math.Round(Math.Clamp(filter.Warmth, 0.0, 1.0) * 100)}%");
+    }
+
+    private static void SetTextIfChanged(TextBlock target, string text)
+    {
+        if (!string.Equals(target.Text, text, StringComparison.Ordinal))
+            target.Text = text;
+    }
+
+    private void UpdatePresetHighlight(DarkFilterSettings filter)
+    {
+        SetPresetActive(PresetBlackButton, MatchesPreset(filter, 0, 232, 0.0, false), ref _presetBlackActive);
+        SetPresetActive(PresetGraphiteButton, MatchesPreset(filter, 24, 228, 0.25, false), ref _presetGraphiteActive);
+        SetPresetActive(PresetSepiaButton, MatchesPreset(filter, 34, 222, 0.78, true), ref _presetSepiaActive);
+    }
+
+    private static bool MatchesPreset(DarkFilterSettings actual, int backgroundLevel, int textLevel, double warmth, bool grayscale) =>
+        actual.BackgroundLevel == backgroundLevel &&
+        actual.TextLevel == textLevel &&
+        Math.Abs(actual.Warmth - warmth) < 0.005 &&
+        actual.Grayscale == grayscale;
+
+    private void SetPresetActive(Button button, bool active, ref bool current)
+    {
+        if (current == active) return;
+        current = active;
+        if (active)
+        {
+            _presetActiveBackground ??= (Brush)FindResource("ActiveBgBrush");
+            _presetAccentBorder ??= (Brush)FindResource("AccentBrush");
+        }
+        button.Background = active ? _presetActiveBackground : Brushes.Transparent;
+        button.BorderBrush = active ? _presetAccentBorder : Brushes.Transparent;
+        button.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
     }
 
     private DarkFilterSettings ReadFilterFromControls() => new()
@@ -930,13 +1001,36 @@ public partial class MainWindow : Window
     private void ApplyDarkFilter(DarkFilterSettings filter, bool immediate)
     {
         _recentFiles.State.DarkFilter = filter.Clone();
-        _recentFiles.Save();
-
+        // Update the canvas filter before enabling dark mode so a first slider touch from light
+        // mode starts with the new filter instead of briefly rendering the old one.
         PdfCanvas.SetDarkFilter(filter, immediate);
-        // Only re-render thumbnails when the filter is actually visible; tuning the
-        // sliders while dark mode is off must not turn dark mode on.
+        EnsureDarkModeForFilter();
+
+        if (immediate)
+        {
+            _darkFilterSaveTimer.Stop();
+            _recentFiles.Save();
+        }
+        else
+        {
+            _darkFilterSaveTimer.Stop();
+            _darkFilterSaveTimer.Start();
+        }
+
         if (PdfCanvas.InvertColors)
-            RefreshThumbnailImages();
+        {
+            if (immediate)
+            {
+                _thumbnailRefreshTimer.Stop();
+                RefreshThumbnailImages();
+            }
+            else
+            {
+                // Thumbnails trail the live page preview and update once the drag settles.
+                _thumbnailRefreshTimer.Stop();
+                _thumbnailRefreshTimer.Start();
+            }
+        }
     }
 
     private void DarkSettingsToggle_Click(object sender, RoutedEventArgs e)
@@ -952,13 +1046,18 @@ public partial class MainWindow : Window
     private void DarkFilterSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_suppressFilterEvents || !IsLoaded) return;
-        ApplyDarkFilter(ReadFilterFromControls(), immediate: false);
+        var filter = ReadFilterFromControls();
+        UpdateDarkValueLabels(filter);
+        UpdatePresetHighlight(filter);
+        ApplyDarkFilter(filter, immediate: false);
     }
 
     private void KeepColorsCheckBox_Click(object sender, RoutedEventArgs e)
     {
         if (_suppressFilterEvents) return;
-        ApplyDarkFilter(ReadFilterFromControls(), immediate: true);
+        var filter = ReadFilterFromControls();
+        UpdatePresetHighlight(filter);
+        ApplyDarkFilter(filter, immediate: true);
     }
 
     private void PresetBlack_Click(object sender, RoutedEventArgs e) =>
@@ -970,52 +1069,25 @@ public partial class MainWindow : Window
     private void PresetSepia_Click(object sender, RoutedEventArgs e) =>
         ApplyPreset(DarkFilterSettings.PresetSepia());
 
+    /// <summary>
+    /// Turns PDF dark mode on when the user changes a dark-filter control, keeping the
+    /// toolbar moon toggle in sync so the UI reflects the active state.
+    /// </summary>
+    private void EnsureDarkModeForFilter()
+    {
+        if (!PdfCanvas.InvertColors)
+        {
+            PdfCanvas.SetInvertColors(true);
+            _recentFiles.State.DarkReadingMode = true;
+        }
+        if (!_isMarkdownOpen && DarkReadingToggle.IsChecked != true)
+            DarkReadingToggle.IsChecked = true;
+    }
+
     private void ApplyPreset(DarkFilterSettings preset)
     {
         SyncFilterControls(preset);
         ApplyDarkFilter(preset, immediate: true);
-    }
-
-    private void SyncReaderFeatureControls()
-    {
-        _suppressFilterEvents = true;
-        SmoothScrollCheckBox.IsChecked = _recentFiles.State.SmoothScrolling;
-        PageShadowCheckBox.IsChecked = _recentFiles.State.ShowPageShadow;
-        PageOutlineCheckBox.IsChecked = _recentFiles.State.ShowActiveOutline;
-        int pct = (int)Math.Round(Math.Clamp(_recentFiles.State.ActiveOutlineOpacity, 0.0, 1.0) * 100.0);
-        OutlineOpacitySlider.Value = pct;
-        OutlineOpacityValue.Text = $"{pct}%";
-        OutlineOpacitySlider.IsEnabled = _recentFiles.State.ShowActiveOutline;
-        _suppressFilterEvents = false;
-    }
-
-    private void ReaderFeatureCheckBox_Click(object sender, RoutedEventArgs e)
-    {
-        if (_suppressFilterEvents) return;
-        bool smooth = SmoothScrollCheckBox.IsChecked == true;
-        bool shadow = PageShadowCheckBox.IsChecked == true;
-        bool outline = PageOutlineCheckBox.IsChecked == true;
-
-        _recentFiles.State.SmoothScrolling = smooth;
-        _recentFiles.State.ShowPageShadow = shadow;
-        _recentFiles.State.ShowActiveOutline = outline;
-        _recentFiles.Save();
-
-        PdfCanvas.SetSmoothScrolling(smooth);
-        PdfCanvas.SetShowPageShadow(shadow);
-        PdfCanvas.SetShowActiveOutline(outline);
-        OutlineOpacitySlider.IsEnabled = outline;
-    }
-
-    private void OutlineOpacitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (_suppressFilterEvents || !IsLoaded) return;
-        int pct = (int)Math.Round(e.NewValue);
-        double opacity = pct / 100.0;
-        OutlineOpacityValue.Text = $"{pct}%";
-        _recentFiles.State.ActiveOutlineOpacity = opacity;
-        _recentFiles.Save();
-        PdfCanvas.SetActiveOutlineOpacity(opacity);
     }
 
     private void OpenFullSettings_Click(object sender, RoutedEventArgs e) => OpenSettingsPage();
@@ -1125,7 +1197,6 @@ public partial class MainWindow : Window
         SetPrefetchSlider.Value = Math.Clamp(r.PrefetchAheadPages, 1, 10);
         SetCacheMbSlider.Value = Math.Clamp(r.CacheLimitMb, 64, 1024);
         SetVSyncCheck.IsChecked = r.VSyncEnabled;
-        QuickVSyncCheck.IsChecked = r.VSyncEnabled;
 
         UpdateReaderSettingsLabels(r);
         _suppressReaderSettingsEvents = false;
@@ -1184,7 +1255,6 @@ public partial class MainWindow : Window
         bool enabled = sender is CheckBox check && check.IsChecked == true;
         _suppressReaderSettingsEvents = true;
         SetVSyncCheck.IsChecked = enabled;
-        QuickVSyncCheck.IsChecked = enabled;
         _suppressReaderSettingsEvents = false;
         CommitReaderSettings();
         if (_mdFrameClock is not null)
@@ -2075,10 +2145,23 @@ public partial class MainWindow : Window
             _mdVelocityY = 0;
         }
 
+        // Reversing direction mid-glide: stop dead instantly instead of bleeding momentum
+        // (matches PDF canvas). Zero the velocity and discard the pending glide so the new
+        // delta applies from the current position and motion reverses on the very next frame.
+        // Pending travel is checked alongside velocity so a reversal arriving before the
+        // first frame has built up speed still stops instantly.
+        if (_mdSpringActive && d != 0)
+        {
+            double direction = d > 0 ? 1.0 : -1.0;
+            double pending = _mdTargetScrollY - _mdScrollY;
+            if (direction * pending < -MarkdownStopEpsilonPx || direction * _mdVelocityY < -MarkdownStopVelocityPx)
+            {
+                _mdVelocityY = 0;
+                _mdTargetScrollY = _mdScrollY;
+            }
+        }
+
         double nextTarget = Math.Clamp(_mdTargetScrollY + d, 0, _mdScrollViewer.ScrollableHeight);
-        // Reversing direction mid-glide: bleed opposing momentum for crisp responsiveness (matches PDF canvas).
-        if ((nextTarget > _mdTargetScrollY && _mdVelocityY < 0) || (nextTarget < _mdTargetScrollY && _mdVelocityY > 0))
-            _mdVelocityY *= 0.2;
         _mdTargetScrollY = nextTarget;
         _mdSpringActive = true;
         EnsureMarkdownRenderingHook();
@@ -2239,6 +2322,8 @@ public partial class MainWindow : Window
         PdfCanvas.SetInvertColors(invert);
         _recentFiles.State.DarkReadingMode = invert;
         _recentFiles.Save();
+
+        // Dark-filter sliders stay enabled so dragging one can turn dark mode back on.
         RefreshThumbnailImages();
     }
 
@@ -3443,7 +3528,10 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        _darkFilterSaveTimer.Stop();
+        _thumbnailRefreshTimer.Stop();
         SaveCurrentFileProgress();
+        _recentFiles.Save();
         StopMarkdownMiddleAutoScroll();
         StopMarkdownAutoScroll();
         StopMarkdownSpring();
@@ -3466,7 +3554,6 @@ public partial class MainWindow : Window
     {
         bool enabled = _recentFiles.State.ShowPerformanceOverlay;
         SetPerfOverlayCheck.IsChecked = enabled;
-        QuickPerfOverlayCheck.IsChecked = enabled;
     }
 
     private void PerfOverlayCheck_Click(object sender, RoutedEventArgs e)
