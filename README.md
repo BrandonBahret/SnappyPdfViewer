@@ -15,7 +15,7 @@ A fast, lightweight Windows reader for **PDFs and Markdown**: silky-smooth on la
 ## Highlights
 
 - **Silky-smooth on big documents**: a virtualized canvas draws only what's on screen, with memory kept in check. No browser, no stutter.
-- **Chat with document**: ask questions about the open PDF or Markdown file and get streamed answers with clickable page citations, powered by your local Ollama. Click any answer to inspect the retrieved chunks, their retrieval and decision-model scores, and the exact prompt that was sent. Nothing leaves your machine.
+- **Chat with document**: ask questions about the open PDF or Markdown file and get streamed answers with clickable page citations, powered by your local Ollama. Outlined PDFs can be scoped to the current chapter or section. Click any answer to inspect the retrieved chunks, their retrieval and decision-model scores, and the exact prompt that was sent. Nothing leaves your machine.
 - **Search that understands meaning**: instant literal find, plus optional semantic search that ranks passages by meaning, not just keywords.
 - **Dark Reading Mode**: soft charcoal paper inversion, easy on the eyes for long sessions.
 - **Thumbnail sidebar**: lazy-loaded page previews that stay quick even in long files.

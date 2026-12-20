@@ -10,6 +10,7 @@ using System.Windows.Media;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Runtime.InteropServices;
@@ -105,8 +106,8 @@ public partial class MainWindow : Window
     // Document chat state.
     private const double ChatPanelMinWidth = 320;
     private const double ChatPanelDefaultWidth = 420;
-    private const double ChatPanelMaxWidth = 680;
-    private const double ChatPanelMaxWindowFraction = 0.46;
+    private const double ChatPanelMaxWindowFraction = 0.50;
+    private const double ChatPanelResponsiveReferenceWidth = 680;
     private const double ChatBubbleMaxWidthCap = 620;
     private ChatSession? _activeChatSession;
     private CancellationTokenSource? _chatCts;
@@ -269,6 +270,8 @@ public partial class MainWindow : Window
         SetSidebarVisible(false); // Never show an empty sidebar before a document is loaded.
         PopulateEmptyRecentList();
 
+        SourceInitialized += Window_SourceInitialized;
+
         Loaded += (_, _) =>
         {
             UpdateMaximizeBorder();
@@ -292,6 +295,57 @@ public partial class MainWindow : Window
 
     private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
 
+    private const int WmGetMinMaxInfo = 0x0024;
+    private const uint MonitorDefaultToNearest = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X, Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MinMaxInfo
+    {
+        public NativePoint Reserved;
+        public NativePoint MaxSize;
+        public NativePoint MaxPosition;
+        public NativePoint MinTrackSize;
+        public NativePoint MaxTrackSize;
+    }
+
+    private void Window_SourceInitialized(object? sender, EventArgs e)
+    {
+        if (PresentationSource.FromVisual(this) is HwndSource source)
+        {
+            source.AddHook(WindowProc);
+        }
+    }
+
+    private IntPtr WindowProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        // Borderless/WindowChrome windows are maximized by Win32 to the full monitor bounds
+        // (plus the invisible resize border), not the work area. WPF then lays the content
+        // out at that full width while WindowChrome clips it to the work area, so with a
+        // side-docked taskbar the right edge of the UI (close button, panels) is cut off.
+        // Clamp the maximized bounds to the monitor's work area so layout and taskbar agree.
+        if (msg == WmGetMinMaxInfo && lParam != IntPtr.Zero && !_isFullscreen)
+        {
+            var monitor = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
+            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info))
+            {
+                var mmi = Marshal.PtrToStructure<MinMaxInfo>(lParam);
+                mmi.MaxPosition.X = info.Work.Left - info.Monitor.Left;
+                mmi.MaxPosition.Y = info.Work.Top - info.Monitor.Top;
+                mmi.MaxSize.X = info.Work.Right - info.Work.Left;
+                mmi.MaxSize.Y = info.Work.Bottom - info.Work.Top;
+                Marshal.StructureToPtr(mmi, lParam, false);
+            }
+        }
+        return IntPtr.Zero;
+    }
+
     private void Window_StateChanged(object sender, EventArgs e)
     {
         if (!_isTogglingFullscreen) UpdateMaximizeBorder();
@@ -308,8 +362,11 @@ public partial class MainWindow : Window
         }
         else if (WindowState == WindowState.Maximized)
         {
+            // The maximized bounds are clamped to the monitor work area (see WindowProc),
+            // so there is no hidden resize-border overflow to compensate for. Any margin
+            // here would push the right/bottom edge back under a side/docked taskbar.
             RootBorder.BorderThickness = new Thickness(0);
-            RootBorder.Margin = new Thickness(7);
+            RootBorder.Margin = new Thickness(0);
             MaximizeButton.ToolTip = "Restore";
         }
         else
@@ -399,10 +456,15 @@ public partial class MainWindow : Window
         EmptyRecentSection.Visibility = items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void ClearRecentButton_Click(object sender, RoutedEventArgs e)
+    private void RemoveRecentButton_Click(object sender, RoutedEventArgs e)
     {
-        _recentFiles.ClearRecentFiles();
-        PopulateEmptyRecentList();
+        // Stop the click from bubbling up to the row button (which opens the file).
+        e.Handled = true;
+        if (sender is Button { Tag: string path })
+        {
+            _recentFiles.RemoveRecentFile(path);
+            PopulateEmptyRecentList();
+        }
     }
 
     private void RecentEntryButton_Click(object sender, RoutedEventArgs e)
@@ -3196,7 +3258,7 @@ public partial class MainWindow : Window
             ChatScopeBox.ItemsSource = options;
             string selected = mode == ChatScopeMode.CurrentSection ? options[^1] : ChatScopeEntirePdfLabel;
             ChatScopeBox.SelectedItem = selected;
-            ChatScopeBox.IsEnabled = isPdfDocument && section is not null;
+            ChatScopeBox.IsEnabled = isPdfDocument && (section is not null || mode == ChatScopeMode.CurrentSection);
         }
         finally
         {
@@ -3205,19 +3267,19 @@ public partial class MainWindow : Window
 
         string scopeTooltip = section is not null
             ? $"Entire PDF ({_engine.PageCount} page{(_engine.PageCount == 1 ? string.Empty : "s")}) or current section: “{section.Title}” ({section.PageRangeLabel}). Applies to your next question."
-            : _outlineEntries.Count == 0
-                ? "This PDF has no outline, so chat considers the entire document."
-                : mode == ChatScopeMode.CurrentSection
-                    ? "No outlined section contains the current page. Choose Entire PDF or navigate into a section."
+            : mode == ChatScopeMode.CurrentSection
+                ? "No outlined section contains the current page. Choose Entire PDF or navigate into a section."
+                : _outlineEntries.Count == 0
+                    ? "This PDF has no outline, so chat considers the entire document."
                     : "This PDF has an outline. Navigate into a section to chat about just that section.";
         ChatScopeBox.ToolTip = scopeTooltip;
 
+        bool hasOutline = isPdfDocument && _outlineEntries.Count > 0;
         bool showPrompt = askIfNeeded
                           && ChatPanel.Visibility == Visibility.Visible
-                          && isPdfDocument
+                          && hasOutline
                           && session is not null
-                          && !session.ScopeChosen
-                          && section is not null;
+                          && !session.ScopeChosen;
         ChatScopePrompt.Visibility = showPrompt ? Visibility.Visible : Visibility.Collapsed;
         if (section is not null)
         {
@@ -3227,6 +3289,13 @@ public partial class MainWindow : Window
             ChatScopeSectionButton.Content = $"Current section ({section.PageRangeLabel})";
             ChatScopeSectionButton.ToolTip = section.Title;
             ChatScopeSectionButton.Visibility = Visibility.Visible;
+        }
+        else if (hasOutline)
+        {
+            ChatScopePromptHint.Text =
+                $"This PDF has an outline, but page {PdfCanvas.CurrentPageIndex + 1} isn't inside an outlined section. Chat will consider the entire PDF.";
+            ChatScopeWholeButton.Content = $"Entire PDF ({_engine.PageCount} page{(_engine.PageCount == 1 ? string.Empty : "s")})";
+            ChatScopeSectionButton.Visibility = Visibility.Collapsed;
         }
         else
         {
@@ -3288,8 +3357,8 @@ public partial class MainWindow : Window
     private double GetMaxChatPanelWidth()
     {
         double windowWidth = ActualWidth > 0 ? ActualWidth : Width;
-        double fractionCap = windowWidth > 0 ? windowWidth * ChatPanelMaxWindowFraction : ChatPanelMaxWidth;
-        return Math.Max(ChatPanelMinWidth, Math.Min(ChatPanelMaxWidth, fractionCap));
+        if (windowWidth <= 0) return ChatPanelResponsiveReferenceWidth;
+        return Math.Max(ChatPanelMinWidth, windowWidth * ChatPanelMaxWindowFraction);
     }
 
     private double ClampChatPanelWidth(double width)
@@ -3319,7 +3388,7 @@ public partial class MainWindow : Window
         if (Math.Abs(panelWidth - _lastChatResponsiveWidth) < 0.5) return;
         _lastChatResponsiveWidth = panelWidth;
 
-        double t = Math.Clamp((panelWidth - ChatPanelMinWidth) / (ChatPanelMaxWidth - ChatPanelMinWidth), 0, 1);
+        double t = Math.Clamp((panelWidth - ChatPanelMinWidth) / (ChatPanelResponsiveReferenceWidth - ChatPanelMinWidth), 0, 1);
         double messageFont = Math.Round(13.0 + t * 3.0, 1);
         double inspectFont = Math.Round(Math.Clamp(messageFont - 2.2, 10.5, 13.5), 1);
         double metaFont = Math.Round(Math.Clamp(messageFont - 3.2, 9.8, 12.2), 1);

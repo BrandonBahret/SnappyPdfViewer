@@ -794,44 +794,11 @@
                                         Margin="0,34,0,0"
                                         HorizontalAlignment="Center"
                                         Visibility="Collapsed">
-                                <StackPanel Orientation="Horizontal"
-                                            HorizontalAlignment="Center"
-                                            Margin="0,0,0,10">
-                                    <TextBlock Text="Recent"
-                                               Foreground="{StaticResource TextMutedBrush}"
-                                               FontSize="12.5"
-                                               VerticalAlignment="Center" />
-                                    <Button Content="Clear"
-                                            Cursor="Hand"
-                                            FontSize="12"
-                                            Foreground="{StaticResource TextMutedBrush}"
-                                            Background="Transparent"
-                                            BorderThickness="0"
-                                            Click="ClearRecentButton_Click"
-                                            Margin="10,0,0,0"
-                                            ToolTip="Clear recently opened files">
-                                        <Button.Template>
-                                            <ControlTemplate TargetType="Button">
-                                                <Border x:Name="ClearBd"
-                                                        Background="Transparent"
-                                                        CornerRadius="4"
-                                                        Padding="6,2">
-                                                    <TextBlock Text="{TemplateBinding Content}"
-                                                               Foreground="{TemplateBinding Foreground}"
-                                                               FontSize="{TemplateBinding FontSize}" />
-                                                </Border>
-                                                <ControlTemplate.Triggers>
-                                                    <Trigger Property="IsMouseOver" Value="True">
-                                                        <Setter TargetName="ClearBd" Property="Background" Value="#31343C" />
-                                                    </Trigger>
-                                                    <Trigger Property="IsPressed" Value="True">
-                                                        <Setter TargetName="ClearBd" Property="Background" Value="#3D424B" />
-                                                    </Trigger>
-                                                </ControlTemplate.Triggers>
-                                            </ControlTemplate>
-                                        </Button.Template>
-                                    </Button>
-                                </StackPanel>
+                                <TextBlock Text="Recent"
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           FontSize="12.5"
+                                           HorizontalAlignment="Center"
+                                           Margin="0,0,0,10" />
                                 <ItemsControl x:Name="EmptyRecentList" HorizontalAlignment="Center">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
@@ -846,23 +813,64 @@
                                                         <Border x:Name="RowBd"
                                                                 Background="Transparent"
                                                                 CornerRadius="6"
-                                                                Padding="12,6">
+                                                                Padding="8,6,12,6">
                                                             <StackPanel Orientation="Horizontal">
+                                                                <Button x:Name="RemoveButton"
+                                                                        Width="18"
+                                                                        Height="18"
+                                                                        Margin="0,0,4,0"
+                                                                        Cursor="Hand"
+                                                                        Opacity="0"
+                                                                        IsTabStop="False"
+                                                                        Tag="{Binding FilePath}"
+                                                                        Click="RemoveRecentButton_Click"
+                                                                        ToolTip="Remove from recent">
+                                                                    <Button.Template>
+                                                                        <ControlTemplate TargetType="Button">
+                                                                            <Border x:Name="RemoveBd"
+                                                                                    Background="Transparent"
+                                                                                    CornerRadius="4">
+                                                                                <Path x:Name="RemoveIcon"
+                                                                                      Data="M 0,0 L 8,8 M 8,0 L 0,8"
+                                                                                      Stroke="{StaticResource TextMutedBrush}"
+                                                                                      StrokeThickness="1.5"
+                                                                                      StrokeStartLineCap="Round"
+                                                                                      StrokeEndLineCap="Round"
+                                                                                      Width="8"
+                                                                                      Height="8"
+                                                                                      Stretch="Uniform"
+                                                                                      HorizontalAlignment="Center"
+                                                                                      VerticalAlignment="Center" />
+                                                                            </Border>
+                                                                            <ControlTemplate.Triggers>
+                                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                                    <Setter TargetName="RemoveBd" Property="Background" Value="#3D424B" />
+                                                                                </Trigger>
+                                                                                <Trigger Property="IsPressed" Value="True">
+                                                                                    <Setter TargetName="RemoveBd" Property="Background" Value="#484E59" />
+                                                                                </Trigger>
+                                                                            </ControlTemplate.Triggers>
+                                                                        </ControlTemplate>
+                                                                    </Button.Template>
+                                                                </Button>
                                                                 <TextBlock Text="{Binding DisplayName}"
                                                                            Foreground="{StaticResource TextPrimaryBrush}"
                                                                            FontSize="13"
                                                                            FontWeight="Medium"
                                                                            MaxWidth="320"
+                                                                           VerticalAlignment="Center"
                                                                            TextTrimming="CharacterEllipsis" />
                                                                 <TextBlock Text="{Binding PageLabel}"
                                                                            Foreground="{StaticResource TextMutedBrush}"
                                                                            FontSize="12.5"
+                                                                           VerticalAlignment="Center"
                                                                            Margin="14,0,0,0" />
                                                             </StackPanel>
                                                         </Border>
                                                         <ControlTemplate.Triggers>
                                                             <Trigger Property="IsMouseOver" Value="True">
                                                                 <Setter TargetName="RowBd" Property="Background" Value="#31343C" />
+                                                                <Setter TargetName="RemoveButton" Property="Opacity" Value="1" />
                                                             </Trigger>
                                                         </ControlTemplate.Triggers>
                                                     </ControlTemplate>
