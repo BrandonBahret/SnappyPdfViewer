@@ -11,7 +11,7 @@
     <AssemblyName>SnappyPdfViewer</AssemblyName>
     <ApplicationIcon>app-icon.ico</ApplicationIcon>
     <RootNamespace>SnappyPdfViewer</RootNamespace>
-    <Version>1.2.0</Version>
+    <Version>1.2.2</Version>
     <Description>Lightweight, high-performance WPF PDF &amp; Markdown viewer backed by PDFium and Markdig with virtualized rendering, LRU caching, spring glide scrolling, outline navigation, custom CSS Markdown themes, and dark mode.</Description>
   </PropertyGroup>
 

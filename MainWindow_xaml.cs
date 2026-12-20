@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Text;
@@ -47,6 +48,11 @@ public partial class MainWindow : Window
     private Dictionary<string, Block> _markdownAnchors = new();
     private List<TextRange> _mdSearchHits = new();
     private string _lastDarkMdThemeId = "builtin:slate-dark";
+    private string _mdActiveThemeName = "Slate Dark";
+
+    // Settings drawer state.
+    private string _activeSettingsTab = "Reading";
+    private (Button Button, Slider Slider)[] _sliderResetPairs = Array.Empty<(Button, Slider)>();
 
     // Markdown smooth glide scrolling, auto-scroll, and active outline tracking
     private ScrollViewer? _mdScrollViewer;
@@ -103,6 +109,24 @@ public partial class MainWindow : Window
     public MainWindow(string? initialFile = null)
     {
         InitializeComponent();
+
+        _sliderResetPairs = new (Button Button, Slider Slider)[]
+        {
+            (SetPageGapReset, SetPageGapSlider),
+            (SetWheelStepReset, SetWheelStepSlider),
+            (SetKeyStepReset, SetKeyStepSlider),
+            (SetAutoSpeedReset, SetAutoSpeedSlider),
+            (SetStiffnessReset, SetStiffnessSlider),
+            (SetWheelZoomReset, SetWheelZoomSlider),
+            (SetButtonZoomReset, SetButtonZoomSlider),
+            (SetMdFontReset, SetMdFontSlider),
+            (SetMdWidthReset, SetMdWidthSlider),
+            (SetMdLineHeightReset, SetMdLineHeightSlider),
+            (SetPrefetchReset, SetPrefetchSlider),
+            (SetCacheMbReset, SetCacheMbSlider),
+            (SetDebounceReset, SetDebounceSlider)
+        };
+        SizeChanged += (_, _) => UpdateSettingsDrawerWidth();
 
         OllamaEndpointBox.Text = _recentFiles.State.OllamaEndpoint;
         if (!string.IsNullOrWhiteSpace(_recentFiles.State.EmbeddingModel))
@@ -368,6 +392,7 @@ public partial class MainWindow : Window
 
             PdfQuickDarkSection.Visibility = Visibility.Collapsed;
             MdQuickStyleSection.Visibility = Visibility.Visible;
+            UpdateSettingsContextNotes();
 
             PagesTabRadio.Visibility = Visibility.Collapsed;
             OutlineTabRadio.IsChecked = true;
@@ -583,6 +608,18 @@ public partial class MainWindow : Window
         return null;
     }
 
+    private static T? FindAncestor<T>(DependencyObject? node) where T : DependencyObject
+    {
+        while (node is not null)
+        {
+            if (node is T match) return match;
+            node = node is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(node)
+                : LogicalTreeHelper.GetParent(node);
+        }
+        return null;
+    }
+
     private void OpenPdf(string filePath)
     {
         if (!File.Exists(filePath))
@@ -650,6 +687,7 @@ public partial class MainWindow : Window
             PdfQuickDarkSection.Visibility = Visibility.Visible;
             MdQuickStyleSection.Visibility = Visibility.Collapsed;
             PagesTabRadio.Visibility = Visibility.Visible;
+            UpdateSettingsContextNotes();
 
             DarkReadingToggle.IsChecked = _recentFiles.State.DarkReadingMode;
 
@@ -986,14 +1024,74 @@ public partial class MainWindow : Window
     {
         DarkSettingsPopup.IsOpen = false;
         SyncReaderSettingsPage(_recentFiles.State.Reader ?? new ReaderSettings());
+        SyncMarkdownStyleControls();
         SyncPerformanceOverlayControls();
+
+        double drawerWidth = Math.Clamp(ActualWidth > 0 ? ActualWidth * 0.52 : 660, 560, 720);
+        SettingsColumn.Width = new GridLength(drawerWidth);
         SettingsOverlay.Visibility = Visibility.Visible;
+        ApplySettingsTab(_activeSettingsTab);
+    }
+
+    private void UpdateSettingsDrawerWidth()
+    {
+        if (SettingsOverlay.Visibility != Visibility.Visible) return;
+        SettingsColumn.Width = new GridLength(Math.Clamp(ActualWidth > 0 ? ActualWidth * 0.52 : 660, 560, 720));
+    }
+
+    private void CloseSettingsDrawer()
+    {
+        SettingsOverlay.Visibility = Visibility.Collapsed;
+        SettingsColumn.Width = new GridLength(0);
     }
 
     private void CloseSettingsPage_Click(object sender, RoutedEventArgs e)
     {
-        SettingsOverlay.Visibility = Visibility.Collapsed;
+        CloseSettingsDrawer();
         if (_isMarkdownOpen) MarkdownViewer.Focus(); else PdfCanvas.Focus();
+    }
+
+    private void SettingsTab_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPanelReading is null) return;
+        string tab = ReferenceEquals(sender, SettingsTabNavigation) ? "Navigation"
+            : ReferenceEquals(sender, SettingsTabMarkdown) ? "Markdown"
+            : ReferenceEquals(sender, SettingsTabAdvanced) ? "Advanced"
+            : "Reading";
+        ApplySettingsTab(tab);
+    }
+
+    private void ApplySettingsTab(string tab)
+    {
+        _activeSettingsTab = tab;
+        SettingsPanelReading.Visibility = tab == "Reading" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsPanelNavigation.Visibility = tab == "Navigation" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsPanelMarkdown.Visibility = tab == "Markdown" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsPanelAdvanced.Visibility = tab == "Advanced" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsPaneScroll?.ScrollToTop();
+        UpdateSettingsContextNotes();
+    }
+
+    private void OpenMarkdownSettingsTab_Click(object sender, RoutedEventArgs e)
+    {
+        SettingsTabMarkdown.IsChecked = true;
+    }
+
+    private void NavAdvancedToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (NavAdvancedPanel is null || NavAdvancedToggle is null) return;
+        NavAdvancedPanel.Visibility = NavAdvancedToggle.IsChecked == true
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void UpdateSettingsContextNotes()
+    {
+        if (MdPdfNote is null) return;
+        MdPdfNote.Visibility = _isMarkdownOpen ? Visibility.Collapsed : Visibility.Visible;
+        var md = _recentFiles.State.Markdown ?? new MarkdownSettings();
+        SetReadingMdThemeSummary.Text =
+            $"{_mdActiveThemeName} · {Math.Round(md.FontSize)} px · {Math.Round(md.MaxContentWidth)} px column";
     }
 
     private void SyncReaderSettingsPage(ReaderSettings r)
@@ -1052,6 +1150,9 @@ public partial class MainWindow : Window
         {
             AutoScrollPillText.Text = $"Auto-scroll • {Math.Round(r.AutoScrollSpeedPxPerSec)} px/s";
         }
+
+        UpdateSliderResetButtons();
+        UpdateSectionResetStates();
     }
 
     private ReaderSettings ReadReaderSettingsFromPage()
@@ -1145,11 +1246,217 @@ public partial class MainWindow : Window
         CommitReaderSettings();
     }
 
-    private void ResetReaderSettings_Click(object sender, RoutedEventArgs e)
+    private void ResetAllSettings_Click(object sender, RoutedEventArgs e)
     {
+        var confirm = MessageBox.Show(this,
+            "Reset all settings to their defaults?\n\nReading, navigation, Markdown, and advanced preferences return to their defaults. Imported CSS files are kept.",
+            "Reset settings", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes) return;
+
         var defaults = new ReaderSettings();
+        _recentFiles.State.Reader = defaults.Clone();
+        _recentFiles.State.ShowPerformanceOverlay = false;
+
+        var md = _recentFiles.State.Markdown ??= new MarkdownSettings();
+        var mdDefaults = new MarkdownSettings();
+        md.ActiveThemeId = mdDefaults.ActiveThemeId;
+        md.FontSize = mdDefaults.FontSize;
+        md.MaxContentWidth = mdDefaults.MaxContentWidth;
+        md.LineHeightMultiplier = mdDefaults.LineHeightMultiplier;
+        md.CenterContent = mdDefaults.CenterContent;
+        _recentFiles.Save();
+
         SyncReaderSettingsPage(defaults);
         CommitReaderSettings();
+        SyncPerformanceOverlayControls();
+        ApplyPerformanceOverlay(false);
+        SyncMarkdownStyleControls();
+        RenderCurrentMarkdown();
+    }
+
+    private void ResetSection_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string section }) return;
+
+        if (section is "MarkdownTheme" or "MarkdownLayout")
+        {
+            var md = _recentFiles.State.Markdown ??= new MarkdownSettings();
+            var mdDefaults = new MarkdownSettings();
+            if (section == "MarkdownTheme")
+            {
+                md.ActiveThemeId = mdDefaults.ActiveThemeId;
+            }
+            else
+            {
+                md.FontSize = mdDefaults.FontSize;
+                md.MaxContentWidth = mdDefaults.MaxContentWidth;
+                md.LineHeightMultiplier = mdDefaults.LineHeightMultiplier;
+                md.CenterContent = mdDefaults.CenterContent;
+            }
+            _recentFiles.Save();
+            SyncMarkdownStyleControls();
+            RenderCurrentMarkdown();
+            return;
+        }
+
+        var current = _recentFiles.State.Reader ??= new ReaderSettings();
+        var def = new ReaderSettings();
+        switch (section)
+        {
+            case "Reading":
+                current.PageGapPx = def.PageGapPx;
+                current.DefaultOpenZoom = def.DefaultOpenZoom;
+                break;
+            case "Scrolling":
+                current.WheelStepPx = def.WheelStepPx;
+                current.KeyboardStepPx = def.KeyboardStepPx;
+                current.InvertScrollDirection = def.InvertScrollDirection;
+                break;
+            case "AutoScroll":
+                current.AutoScrollEnabled = def.AutoScrollEnabled;
+                current.AutoScrollSpeedPxPerSec = def.AutoScrollSpeedPxPerSec;
+                current.PauseAutoScrollOnWheel = def.PauseAutoScrollOnWheel;
+                break;
+            case "Zooming":
+                current.AnchorZoomToCursor = def.AnchorZoomToCursor;
+                current.GlideStiffness = def.GlideStiffness;
+                current.WheelZoomFactor = def.WheelZoomFactor;
+                current.ButtonZoomFactor = def.ButtonZoomFactor;
+                break;
+            case "Advanced":
+                current.PrefetchAheadPages = def.PrefetchAheadPages;
+                current.CacheLimitMb = def.CacheLimitMb;
+                current.RenderDebounceMs = def.RenderDebounceMs;
+                current.VSyncEnabled = def.VSyncEnabled;
+                _recentFiles.State.ShowPerformanceOverlay = false;
+                SyncPerformanceOverlayControls();
+                ApplyPerformanceOverlay(false);
+                break;
+            default:
+                return;
+        }
+
+        SyncReaderSettingsPage(current);
+        CommitReaderSettings();
+    }
+
+    private void SliderReset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: Slider slider }
+            && slider.Tag is string defText
+            && double.TryParse(defText, NumberStyles.Float, CultureInfo.InvariantCulture, out double def))
+        {
+            slider.Value = Math.Clamp(def, slider.Minimum, slider.Maximum);
+        }
+    }
+
+    private void SliderValueBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || sender is not TextBox box) return;
+        CommitSliderValueBox(box);
+        box.SelectAll();
+        e.Handled = true;
+    }
+
+    private void SliderValueBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (sender is TextBox box) CommitSliderValueBox(box);
+    }
+
+    private void CommitSliderValueBox(TextBox box)
+    {
+        if (box.Tag is not Slider slider) return;
+        bool isMdSlider = ReferenceEquals(slider, SetMdFontSlider)
+                          || ReferenceEquals(slider, SetMdWidthSlider)
+                          || ReferenceEquals(slider, SetMdLineHeightSlider);
+        if (isMdSlider ? _suppressMdSettingsEvents : _suppressReaderSettingsEvents) return;
+
+        if (TryParseLeadingNumber(box.Text, out double parsed))
+        {
+            double value = Math.Clamp(parsed, slider.Minimum, slider.Maximum);
+            if (slider.IsSnapToTickEnabled && slider.TickFrequency > 0)
+            {
+                value = slider.Minimum + Math.Round((value - slider.Minimum) / slider.TickFrequency) * slider.TickFrequency;
+                value = Math.Clamp(value, slider.Minimum, slider.Maximum);
+            }
+            value = Math.Round(value, 4);
+            if (Math.Abs(slider.Value - value) > 1e-9)
+            {
+                slider.Value = value; // ValueChanged commits the setting and refreshes labels.
+            }
+        }
+
+        // Re-format the box from the canonical (clamped, snapped) value.
+        if (isMdSlider)
+        {
+            var md = _recentFiles.State.Markdown ?? new MarkdownSettings();
+            UpdateMarkdownStyleLabels(md.FontSize, md.MaxContentWidth, md.LineHeightMultiplier);
+        }
+        else
+        {
+            UpdateReaderSettingsLabels(ReadReaderSettingsFromPage());
+        }
+    }
+
+    private static bool TryParseLeadingNumber(string? text, out double value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var match = System.Text.RegularExpressions.Regex.Match(text, @"[-+]?\d+(?:[.,]\d+)?");
+        if (!match.Success) return false;
+        return double.TryParse(match.Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+    }
+
+    private void UpdateSliderResetButtons()
+    {
+        foreach (var (button, slider) in _sliderResetPairs)
+        {
+            bool modified = slider.Tag is string defText
+                            && double.TryParse(defText, NumberStyles.Float, CultureInfo.InvariantCulture, out double def)
+                            && Math.Abs(slider.Value - def) > 1e-6;
+            button.IsEnabled = modified;
+        }
+    }
+
+    private bool IsReaderSectionDefault(ReaderSettings r, string section) => section switch
+    {
+        "Reading" => Math.Abs(r.PageGapPx - 16.0) < 1e-6
+                     && string.Equals(r.DefaultOpenZoom, "fit-width", StringComparison.OrdinalIgnoreCase),
+        "Scrolling" => Math.Abs(r.WheelStepPx - 112.0) < 1e-6
+                       && Math.Abs(r.KeyboardStepPx - 96.0) < 1e-6
+                       && !r.InvertScrollDirection,
+        "AutoScroll" => !r.AutoScrollEnabled
+                        && Math.Abs(r.AutoScrollSpeedPxPerSec - 48.0) < 1e-6
+                        && r.PauseAutoScrollOnWheel,
+        "Zooming" => r.AnchorZoomToCursor
+                     && Math.Abs(r.GlideStiffness - 10.5) < 1e-6
+                     && Math.Abs(r.WheelZoomFactor - 1.14) < 1e-6
+                     && Math.Abs(r.ButtonZoomFactor - 1.18) < 1e-6,
+        "Advanced" => r.PrefetchAheadPages == 4
+                      && r.CacheLimitMb == 256
+                      && r.RenderDebounceMs == 120
+                      && r.VSyncEnabled
+                      && !_recentFiles.State.ShowPerformanceOverlay,
+        _ => true
+    };
+
+    private void UpdateSectionResetStates()
+    {
+        if (ResetReadingButton is null) return;
+        var r = _recentFiles.State.Reader ?? new ReaderSettings();
+        ResetReadingButton.IsEnabled = !IsReaderSectionDefault(r, "Reading");
+        ResetScrollingButton.IsEnabled = !IsReaderSectionDefault(r, "Scrolling");
+        ResetAutoScrollButton.IsEnabled = !IsReaderSectionDefault(r, "AutoScroll");
+        ResetZoomingButton.IsEnabled = !IsReaderSectionDefault(r, "Zooming");
+        ResetAdvancedButton.IsEnabled = !IsReaderSectionDefault(r, "Advanced");
+
+        var md = _recentFiles.State.Markdown ?? new MarkdownSettings();
+        ResetMdThemeButton.IsEnabled =
+            !string.Equals(md.ActiveThemeId, "builtin:slate-dark", StringComparison.OrdinalIgnoreCase);
+        ResetMdLayoutButton.IsEnabled = Math.Abs(md.FontSize - 15.0) > 1e-6
+                                        || Math.Abs(md.MaxContentWidth - 820.0) > 1e-6
+                                        || Math.Abs(md.LineHeightMultiplier - 1.55) > 1e-6
+                                        || !md.CenterContent;
     }
 
     private void SyncMarkdownStyleControls()
@@ -1166,6 +1473,7 @@ public partial class MainWindow : Window
         QuickMdThemeCombo.SelectedItem = selected;
         SetMdThemeCombo.SelectedItem = selected;
         RemoveCssButton.IsEnabled = selected.IsCustomCss;
+        _mdActiveThemeName = selected.DisplayName;
 
         double fs = Math.Clamp(md.FontSize, 11, 26);
         double mw = Math.Clamp(md.MaxContentWidth, 560, 1400);
@@ -1192,6 +1500,9 @@ public partial class MainWindow : Window
         SetMdFontVal.Text = fsLabel;
         SetMdWidthVal.Text = mwLabel;
         SetMdLineHeightVal.Text = $"{lh:0.00}×";
+        SetReadingMdThemeSummary.Text = $"{_mdActiveThemeName} · {Math.Round(fs)} px · {Math.Round(mw)} px column";
+        UpdateSliderResetButtons();
+        UpdateSectionResetStates();
     }
 
     private void ApplyMarkdownThemeSelection(MarkdownTheme theme)
@@ -1295,7 +1606,7 @@ public partial class MainWindow : Window
         {
             var (cssPath, guidePath) = _mdStyles.CreateStarterFiles(overwrite: false);
             SyncMarkdownStyleControls();
-            SettingsOverlay.Visibility = Visibility.Collapsed;
+            CloseSettingsDrawer();
             OpenMarkdown(guidePath);
             Process.Start(new ProcessStartInfo(_mdStyles.StylesDirectory) { UseShellExecute = true });
         }
@@ -1336,6 +1647,7 @@ public partial class MainWindow : Window
         _suppressMdSettingsEvents = false;
 
         ApplyMarkdownLayoutPadding();
+        UpdateSectionResetStates();
     }
 
     private void MarkdownViewer_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -2919,6 +3231,20 @@ public partial class MainWindow : Window
 
         if (e.Key == Key.Escape)
         {
+            // An open dropdown consumes Esc before the drawer/search/chat layers see it.
+            var openCombo = (Keyboard.FocusedElement is DependencyObject focused
+                             ? FindAncestor<ComboBox>(focused)
+                             : null)
+                            ?? (SetDefaultZoomCombo is { IsDropDownOpen: true } ? SetDefaultZoomCombo : null)
+                            ?? (SetMdThemeCombo is { IsDropDownOpen: true } ? SetMdThemeCombo : null)
+                            ?? (QuickMdThemeCombo is { IsDropDownOpen: true } ? QuickMdThemeCombo : null);
+            if (openCombo is { IsDropDownOpen: true })
+            {
+                openCombo.IsDropDownOpen = false;
+                e.Handled = true;
+                return;
+            }
+
             if (FindOverlay.Visibility == Visibility.Visible)
             {
                 CloseFind_Click(this, new RoutedEventArgs());
@@ -3150,6 +3476,7 @@ public partial class MainWindow : Window
         _recentFiles.Save();
         SyncPerformanceOverlayControls();
         ApplyPerformanceOverlay(enabled);
+        UpdateSectionResetStates();
     }
 
     private void ApplyPerformanceOverlay(bool enabled)

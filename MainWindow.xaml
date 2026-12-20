@@ -314,6 +314,8 @@
                                                    FontSize="12"
                                                    Margin="0,0,0,4" />
                                         <ComboBox x:Name="QuickMdThemeCombo"
+                                                  Style="{StaticResource DarkComboBoxStyle}"
+                                                  Height="30"
                                                   Margin="0,0,0,8"
                                                   SelectionChanged="QuickMdThemeCombo_SelectionChanged" />
 
@@ -526,6 +528,7 @@
                     <ColumnDefinition x:Name="ChatSplitterColumn" Width="Auto" />
                     <ColumnDefinition x:Name="ChatColumn" Width="0" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition x:Name="SettingsColumn" Width="0" />
                 </Grid.ColumnDefinitions>
 
                 <!-- LEFT SIDEBAR: Pages (Thumbnails) & Outline (Table of Contents) -->
@@ -1237,342 +1240,6 @@
                             </StackPanel>
                         </Border>
                     </Grid>
-                    <!-- FULL SETTINGS PAGE OVERLAY -->
-                    <Border x:Name="SettingsOverlay"
-                            Visibility="Collapsed"
-                            Background="#F21C1E22"
-                            Padding="24">
-                        <Border MaxWidth="760"
-                                VerticalAlignment="Stretch"
-                                HorizontalAlignment="Center"
-                                Background="#212328"
-                                BorderBrush="#353841"
-                                BorderThickness="1"
-                                CornerRadius="12">
-                            <Grid>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="*" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-
-                                <!-- Header -->
-                                <DockPanel Grid.Row="0" Margin="26,22,22,16">
-                                    <StackPanel DockPanel.Dock="Left">
-                                        <TextBlock Text="Settings"
-                                                   Foreground="{StaticResource TextPrimaryBrush}"
-                                                   FontSize="21"
-                                                   FontWeight="SemiBold" />
-                                        <TextBlock Text="Fine-tune scrolling physics, zoom behavior, auto-scroll, and caching. Changes apply live."
-                                                   Foreground="{StaticResource TextMutedBrush}"
-                                                   FontSize="12.5"
-                                                   Margin="0,3,0,0" />
-                                    </StackPanel>
-                                    <Button DockPanel.Dock="Right"
-                                            Style="{StaticResource IconButtonStyle}"
-                                            VerticalAlignment="Top"
-                                            ToolTip="Close (Esc)"
-                                            Click="CloseSettingsPage_Click">
-                                        <Path Data="M2,2 L10,10 M10,2 L2,10"
-                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                              StrokeThickness="1.4"
-                                              Width="11" Height="11"
-                                              Stretch="Uniform" />
-                                    </Button>
-                                </DockPanel>
-
-                                <!-- Scrollable Cards -->
-                                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="26,0,26,12">
-                                    <StackPanel>
-                                        <!-- SCROLLING & PHYSICS -->
-                                        <Border Background="#272A30" CornerRadius="9" Padding="18,16" Margin="0,0,0,14">
-                                            <StackPanel>
-                                                <TextBlock Text="Scrolling &amp; Physics"
-                                                           Foreground="{StaticResource TextPrimaryBrush}"
-                                                           FontSize="14.5"
-                                                           FontWeight="SemiBold"
-                                                           Margin="0,0,0,12" />
-
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Glide stiffness (higher = snappier stop)" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetStiffnessVal" Text="10.5" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetStiffnessSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="4.0" Maximum="22.0" SmallChange="0.5" LargeChange="1.0"
-                                                        Margin="0,0,0,12" ValueChanged="ReaderSettingsChanged" />
-
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Mouse wheel step per notch" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetWheelStepVal" Text="112 px" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetWheelStepSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="40" Maximum="240" TickFrequency="4" IsSnapToTickEnabled="True"
-                                                        Margin="0,0,0,12" ValueChanged="ReaderSettingsChanged" />
-
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Keyboard Up/Down step" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetKeyStepVal" Text="96 px" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetKeyStepSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="40" Maximum="240" TickFrequency="4" IsSnapToTickEnabled="True"
-                                                        Margin="0,0,0,12" ValueChanged="ReaderSettingsChanged" />
-
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Page gap spacing" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetPageGapVal" Text="16 px" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetPageGapSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="4" Maximum="48" TickFrequency="2" IsSnapToTickEnabled="True"
-                                                        Margin="0,0,0,12" ValueChanged="ReaderSettingsChanged" />
-
-                                                <CheckBox x:Name="SetInvertScrollCheck"
-                                                          Content="Reverse scroll wheel direction"
-                                                          Foreground="{StaticResource TextPrimaryBrush}"
-                                                          FontSize="12.5"
-                                                          Click="ReaderSettingsCheckChanged" />
-                                            </StackPanel>
-                                        </Border>
-
-                                        <!-- ZOOMING -->
-                                        <Border Background="#272A30" CornerRadius="9" Padding="18,16" Margin="0,0,0,14">
-                                            <StackPanel>
-                                                <TextBlock Text="Zooming"
-                                                           Foreground="{StaticResource TextPrimaryBrush}"
-                                                           FontSize="14.5"
-                                                           FontWeight="SemiBold"
-                                                           Margin="0,0,0,12" />
-
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Ctrl+Wheel zoom step" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetWheelZoomVal" Text="1.14×" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetWheelZoomSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="1.05" Maximum="1.40" SmallChange="0.01" LargeChange="0.05"
-                                                        Margin="0,0,0,12" ValueChanged="ReaderSettingsChanged" />
-
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Toolbar button zoom step" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetButtonZoomVal" Text="1.18×" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetButtonZoomSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="1.08" Maximum="1.50" SmallChange="0.01" LargeChange="0.05"
-                                                        Margin="0,0,0,12" ValueChanged="ReaderSettingsChanged" />
-
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Hi-res re-render debounce" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetDebounceVal" Text="120 ms" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetDebounceSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="40" Maximum="300" TickFrequency="10" IsSnapToTickEnabled="True"
-                                                        Margin="0,0,0,12" ValueChanged="ReaderSettingsChanged" />
-
-                                                <DockPanel Margin="0,0,0,10">
-                                                    <TextBlock Text="Default zoom for new files" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" VerticalAlignment="Center" />
-                                                    <ComboBox x:Name="SetDefaultZoomCombo"
-                                                              Width="136"
-                                                              HorizontalAlignment="Right"
-                                                              SelectionChanged="SetDefaultZoomCombo_SelectionChanged">
-                                                        <ComboBoxItem Content="Fit Width" Tag="fit-width" />
-                                                        <ComboBoxItem Content="Fit Page" Tag="fit-page" />
-                                                        <ComboBoxItem Content="100%" Tag="1.0" />
-                                                        <ComboBoxItem Content="125%" Tag="1.25" />
-                                                    </ComboBox>
-                                                </DockPanel>
-
-                                                <CheckBox x:Name="SetAnchorCursorCheck"
-                                                          Content="Anchor zoom under mouse cursor"
-                                                          Foreground="{StaticResource TextPrimaryBrush}"
-                                                          FontSize="12.5"
-                                                          Click="ReaderSettingsCheckChanged" />
-                                            </StackPanel>
-                                        </Border>
-
-                                        <!-- AUTO-SCROLL -->
-                                        <Border Background="#272A30" CornerRadius="9" Padding="18,16" Margin="0,0,0,14">
-                                            <StackPanel>
-                                                <TextBlock Text="Auto-Scroll"
-                                                           Foreground="{StaticResource TextPrimaryBrush}"
-                                                           FontSize="14.5"
-                                                           FontWeight="SemiBold"
-                                                           Margin="0,0,0,12" />
-
-                                                <CheckBox x:Name="SetAutoScrollEnabledCheck"
-                                                          Content="Enable auto-scroll (toolbar button, A key, middle-click gesture)"
-                                                          Foreground="{StaticResource TextPrimaryBrush}"
-                                                          FontSize="12.5"
-                                                          Margin="0,0,0,12"
-                                                          Click="ReaderSettingsCheckChanged" />
-
-                                                <StackPanel x:Name="SetAutoScrollOptionsPanel">
-                                                    <DockPanel Margin="0,0,0,4">
-                                                        <TextBlock Text="Scroll speed" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                        <TextBlock x:Name="SetAutoSpeedVal" Text="48 px/s" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                    </DockPanel>
-                                                    <Slider x:Name="SetAutoSpeedSlider" Style="{StaticResource ModernSliderStyle}"
-                                                            Minimum="10" Maximum="240" TickFrequency="2" IsSnapToTickEnabled="True"
-                                                            Margin="0,0,0,12" ValueChanged="ReaderSettingsChanged" />
-
-                                                    <CheckBox x:Name="SetPauseAutoWheelCheck"
-                                                              Content="Pause auto-scroll when using mouse wheel"
-                                                              Foreground="{StaticResource TextPrimaryBrush}"
-                                                              FontSize="12.5"
-                                                              Click="ReaderSettingsCheckChanged" />
-                                                </StackPanel>
-                                            </StackPanel>
-                                        </Border>
-
-                                        <!-- MARKDOWN STYLING & CSS -->
-                                        <Border Background="#272A30" CornerRadius="9" Padding="18,16" Margin="0,0,0,14">
-                                            <StackPanel>
-                                                <TextBlock Text="Markdown Styling &amp; Custom CSS"
-                                                           Foreground="{StaticResource TextPrimaryBrush}"
-                                                           FontSize="14.5"
-                                                           FontWeight="SemiBold"
-                                                           Margin="0,0,0,4" />
-                                                <TextBlock Text="Pick a built-in reading theme or upload a .css stylesheet (body, h1-h6, a, code, pre, blockquote, table)."
-                                                           Foreground="{StaticResource TextMutedBrush}"
-                                                           FontSize="12"
-                                                           TextWrapping="Wrap"
-                                                           Margin="0,0,0,12" />
-
-                                                <DockPanel Margin="0,0,0,10">
-                                                    <TextBlock Text="Active theme" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" VerticalAlignment="Center" />
-                                                    <ComboBox x:Name="SetMdThemeCombo"
-                                                              Width="220"
-                                                              HorizontalAlignment="Right"
-                                                              SelectionChanged="SetMdThemeCombo_SelectionChanged" />
-                                                </DockPanel>
-
-                                                <WrapPanel Margin="0,0,0,10">
-                                                    <Button Style="{StaticResource PrimaryPillButtonStyle}"
-                                                            Content="Import .css…"
-                                                            Padding="14,6"
-                                                            FontSize="12.5"
-                                                            Margin="0,0,8,6"
-                                                            Click="ImportCss_Click" />
-                                                    <Button Style="{StaticResource PresetButtonStyle}"
-                                                            Content="Starter CSS + guide"
-                                                            Padding="12,6"
-                                                            Margin="0,0,8,6"
-                                                            Click="CreateStarterStyle_Click" />
-                                                    <Button x:Name="RemoveCssButton"
-                                                            Style="{StaticResource PresetButtonStyle}"
-                                                            Content="Remove custom"
-                                                            Margin="0,0,8,6"
-                                                            Padding="12,6"
-                                                            IsEnabled="False"
-                                                            Click="RemoveCss_Click" />
-                                                    <Button Style="{StaticResource PresetButtonStyle}"
-                                                            Content="Open styles folder"
-                                                            Margin="0,0,0,6"
-                                                            Padding="12,6"
-                                                            Click="OpenStylesFolder_Click" />
-                                                </WrapPanel>
-
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Base font size" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetMdFontVal" Text="15 px" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetMdFontSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="11" Maximum="26" TickFrequency="1" IsSnapToTickEnabled="True"
-                                                        Margin="0,0,0,12" ValueChanged="MdSettingsSlider_ValueChanged" />
-
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Reading column width" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetMdWidthVal" Text="820 px" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetMdWidthSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="560" Maximum="1400" TickFrequency="20" IsSnapToTickEnabled="True"
-                                                        Margin="0,0,0,12" ValueChanged="MdSettingsSlider_ValueChanged" />
-
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Line height multiplier" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetMdLineHeightVal" Text="1.55×" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetMdLineHeightSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="1.20" Maximum="2.00" SmallChange="0.05" LargeChange="0.10"
-                                                        Margin="0,0,0,12"
-                                                        ValueChanged="MdSettingsSlider_ValueChanged" />
-
-                                                <CheckBox x:Name="SetMdCenterCheck"
-                                                          Content="Center reading column"
-                                                          Foreground="{StaticResource TextPrimaryBrush}"
-                                                          FontSize="12.5"
-                                                          Click="MdCenterCheck_Click" />
-                                            </StackPanel>
-                                        </Border>
-
-                                        <!-- PERFORMANCE & CACHING -->
-                                        <Border Background="#272A30" CornerRadius="9" Padding="18,16" Margin="0,0,0,8">
-                                            <StackPanel>
-                                                <TextBlock Text="Performance &amp; Cache"
-                                                           Foreground="{StaticResource TextPrimaryBrush}"
-                                                           FontSize="14.5"
-                                                           FontWeight="SemiBold"
-                                                           Margin="0,0,0,12" />
-
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Lookahead prefetch pages" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetPrefetchVal" Text="4 pages" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetPrefetchSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="1" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True"
-                                                        Margin="0,0,0,12" ValueChanged="ReaderSettingsChanged" />
-
-                                                <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="High-res LRU cache limit" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" />
-                                                    <TextBlock x:Name="SetCacheMbVal" Text="256 MB" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" HorizontalAlignment="Right" />
-                                                </DockPanel>
-                                                <Slider x:Name="SetCacheMbSlider" Style="{StaticResource ModernSliderStyle}"
-                                                        Minimum="64" Maximum="1024" TickFrequency="32" IsSnapToTickEnabled="True"
-                                                        ValueChanged="ReaderSettingsChanged" />
-
-                                                <CheckBox x:Name="SetPerfOverlayCheck"
-                                                          Content="Show performance overlay"
-                                                          Foreground="{StaticResource TextPrimaryBrush}"
-                                                          FontSize="12.5"
-                                                          Margin="0,14,0,0"
-                                                          Click="PerfOverlayCheck_Click" />
-                                                <TextBlock Text="Live FPS, frame-time graph, WPF &amp; PDFium render timings, cache/queue stats, and scroll speed."
-                                                           Foreground="{StaticResource TextMutedBrush}"
-                                                           FontSize="11.5"
-                                                           TextWrapping="Wrap"
-                                                           Margin="0,4,0,0" />
-
-                                                <CheckBox x:Name="SetVSyncCheck"
-                                                          Content="VSync (lock animation to display refresh)"
-                                                          Foreground="{StaticResource TextPrimaryBrush}"
-                                                          FontSize="12.5"
-                                                          Margin="0,14,0,0"
-                                                          Click="VSyncCheck_Click" />
-                                                <TextBlock Text="On: spring scrolling and auto-scroll update once per display refresh, tear-free. Off: animation runs on a 1 ms high-resolution timer instead of the vsync'd composition clock, so frames are produced as fast as the compositor accepts them (lower latency, may tear)."
-                                                           Foreground="{StaticResource TextMutedBrush}"
-                                                           FontSize="11.5"
-                                                           TextWrapping="Wrap"
-                                                           Margin="0,4,0,0" />
-                                            </StackPanel>
-                                        </Border>
-                                    </StackPanel>
-                                </ScrollViewer>
-
-                                <!-- Footer -->
-                                <Border Grid.Row="2" BorderBrush="#32353D" BorderThickness="0,1,0,0" Padding="26,14">
-                                    <DockPanel>
-                                        <Button DockPanel.Dock="Left"
-                                                Style="{StaticResource PresetButtonStyle}"
-                                                Content="Reset defaults"
-                                                Click="ResetReaderSettings_Click" />
-                                        <Button DockPanel.Dock="Right"
-                                                Style="{StaticResource PrimaryPillButtonStyle}"
-                                                Content="Done"
-                                                Padding="22,7"
-                                                HorizontalAlignment="Right"
-                                                Click="CloseSettingsPage_Click" />
-                                    </DockPanel>
-                                </Border>
-                            </Grid>
-                        </Border>
-                    </Border>
 
                     <!-- Horizontal scrollbar -->
                     <ScrollBar x:Name="HorizontalScrollBar"
@@ -1866,6 +1533,832 @@
                            SmallChange="64"
                            LargeChange="420"
                            ValueChanged="VerticalScrollBar_ValueChanged" />
+
+                <!-- DOCKED SETTINGS DRAWER (non-blocking live preview) -->
+                <Border x:Name="SettingsOverlay"
+                        Grid.Column="6"
+                        Visibility="Collapsed"
+                        Background="#232529"
+                        BorderBrush="#353841"
+                        BorderThickness="1,0,0,0">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="176" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Header -->
+                        <Grid Grid.Row="0" Grid.ColumnSpan="2" Margin="18,16,10,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Settings"
+                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           FontSize="19"
+                                           FontWeight="SemiBold" />
+                                <TextBlock Text="Reading, navigation, Markdown styling, and advanced tuning. Changes apply live."
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           FontSize="11.5"
+                                           TextWrapping="Wrap"
+                                           Margin="0,3,8,0" />
+                            </StackPanel>
+                            <Button Grid.Column="1"
+                                    Style="{StaticResource IconButtonStyle}"
+                                    VerticalAlignment="Top"
+                                    ToolTip="Close (Esc)"
+                                    Click="CloseSettingsPage_Click">
+                                <Path Data="M2,2 L10,10 M10,2 L2,10"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="1.4"
+                                      Width="11" Height="11"
+                                      Stretch="Uniform" />
+                            </Button>
+                        </Grid>
+
+                        <!-- Left navigation rail -->
+                        <Border Grid.Row="1" Grid.Column="0"
+                                Background="#1E2024"
+                                BorderBrush="#2E3138"
+                                BorderThickness="0,1,1,0"
+                                Padding="10,12,10,10">
+                            <StackPanel>
+                                <RadioButton x:Name="SettingsTabReading"
+                                             Style="{StaticResource SettingsNavStyle}"
+                                             Content="Reading"
+                                             GroupName="SettingsTab"
+                                             IsChecked="True"
+                                             Checked="SettingsTab_Checked" />
+                                <RadioButton x:Name="SettingsTabNavigation"
+                                             Style="{StaticResource SettingsNavStyle}"
+                                             Content="Navigation"
+                                             GroupName="SettingsTab"
+                                             Checked="SettingsTab_Checked" />
+                                <RadioButton x:Name="SettingsTabMarkdown"
+                                             Style="{StaticResource SettingsNavStyle}"
+                                             Content="Markdown"
+                                             GroupName="SettingsTab"
+                                             Checked="SettingsTab_Checked" />
+                                <RadioButton x:Name="SettingsTabAdvanced"
+                                             Style="{StaticResource SettingsNavStyle}"
+                                             Content="Advanced"
+                                             GroupName="SettingsTab"
+                                             Checked="SettingsTab_Checked" />
+                                <Border Height="1" Background="#2E3138" Margin="4,10,4,10" />
+                                <TextBlock Text="Changes apply immediately to the open document. Close with Esc."
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           FontSize="10.5"
+                                           TextWrapping="Wrap"
+                                           Margin="4,0,2,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Right content pane -->
+                        <ScrollViewer x:Name="SettingsPaneScroll"
+                                      Grid.Row="1" Grid.Column="1"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled"
+                                      Padding="14,12,10,10">
+                            <Grid>
+                                <!-- ============ READING ============ -->
+                                <StackPanel x:Name="SettingsPanelReading">
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Opening &amp; page layout" Style="{StaticResource SettingsCardTitleStyle}" />
+                                                <Button x:Name="ResetReadingButton" Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Reset section" Tag="Reading" Click="ResetSection_Click" />
+                                            </Grid>
+
+                                            <Grid Margin="0,0,0,10">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Text="Default zoom for new files" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBlock Text="Zoom used when a PDF is opened." Style="{StaticResource SettingsHintStyle}" />
+                                                </StackPanel>
+                                                <ComboBox x:Name="SetDefaultZoomCombo" Grid.Column="1"
+                                                          Style="{StaticResource DarkComboBoxStyle}"
+                                                          Width="136" Height="30"
+                                                          VerticalAlignment="Center"
+                                                          SelectionChanged="SetDefaultZoomCombo_SelectionChanged">
+                                                    <ComboBoxItem Content="Fit Width" Tag="fit-width" />
+                                                    <ComboBoxItem Content="Fit Page" Tag="fit-page" />
+                                                    <ComboBoxItem Content="100%" Tag="1.0" />
+                                                    <ComboBoxItem Content="125%" Tag="1.25" />
+                                                </ComboBox>
+                                            </Grid>
+
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Page gap spacing" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetPageGapVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                             Tag="{Binding ElementName=SetPageGapSlider}" Text="16 px"
+                                                             ToolTip="Type a value and press Enter (4–48 px)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetPageGapReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetPageGapSlider}" ToolTip="Reset to default (16 px)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Space between pages (4–48 px)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetPageGapSlider" Style="{StaticResource ModernSliderStyle}" Tag="16"
+                                                            Minimum="4" Maximum="48" TickFrequency="2" IsSnapToTickEnabled="True"
+                                                            ValueChanged="ReaderSettingsChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="12*" />
+                                                            <ColumnDefinition Width="32*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <TextBlock Text="Appearance" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,8" />
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Text="Markdown theme" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBlock x:Name="SetReadingMdThemeSummary" Style="{StaticResource SettingsHintStyle}" Text="Slate Dark · 15 px · 820 px column" />
+                                                </StackPanel>
+                                                <Button Grid.Column="1" Style="{StaticResource PresetButtonStyle}" Content="Change…" Padding="10,5" FontSize="11.5"
+                                                        VerticalAlignment="Center" ToolTip="Open the Markdown tab" Click="OpenMarkdownSettingsTab_Click" />
+                                            </Grid>
+                                            <Border Background="#23262B" CornerRadius="6" Padding="10,8">
+                                                <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0"
+                                                           Text="The toolbar moon toggles PDF dark mode. When a Markdown file is open it switches between light and dark Markdown themes instead; the app chrome always stays dark." />
+                                            </Border>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- ============ NAVIGATION ============ -->
+                                <StackPanel x:Name="SettingsPanelNavigation" Visibility="Collapsed">
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Scrolling" Style="{StaticResource SettingsCardTitleStyle}" />
+                                                <Button x:Name="ResetScrollingButton" Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Reset section" Tag="Scrolling" Click="ResetSection_Click" />
+                                            </Grid>
+                                            <CheckBox x:Name="SetInvertScrollCheck" Style="{StaticResource SettingsCheckBoxStyle}"
+                                                      Content="Reverse scroll wheel direction"
+                                                      Margin="0,0,0,10"
+                                                      Click="ReaderSettingsCheckChanged" />
+
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Mouse wheel step" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetWheelStepVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                             Tag="{Binding ElementName=SetWheelStepSlider}" Text="112 px"
+                                                             ToolTip="Type a value and press Enter (40–240 px)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetWheelStepReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetWheelStepSlider}" ToolTip="Reset to default (112 px)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Distance moved per wheel notch (40–240 px)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetWheelStepSlider" Style="{StaticResource ModernSliderStyle}" Tag="112"
+                                                            Minimum="40" Maximum="240" TickFrequency="4" IsSnapToTickEnabled="True"
+                                                            ValueChanged="ReaderSettingsChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="9*" />
+                                                            <ColumnDefinition Width="16*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Keyboard Up/Down step" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetKeyStepVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                             Tag="{Binding ElementName=SetKeyStepSlider}" Text="96 px"
+                                                             ToolTip="Type a value and press Enter (40–240 px)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetKeyStepReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetKeyStepSlider}" ToolTip="Reset to default (96 px)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Distance moved per Up/Down arrow press (40–240 px)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetKeyStepSlider" Style="{StaticResource ModernSliderStyle}" Tag="96"
+                                                            Minimum="40" Maximum="240" TickFrequency="4" IsSnapToTickEnabled="True"
+                                                            ValueChanged="ReaderSettingsChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="7*" />
+                                                            <ColumnDefinition Width="18*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Zooming" Style="{StaticResource SettingsCardTitleStyle}" />
+                                                <Button x:Name="ResetZoomingButton" Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Reset section" Tag="Zooming" Click="ResetSection_Click" />
+                                            </Grid>
+                                            <CheckBox x:Name="SetAnchorCursorCheck" Style="{StaticResource SettingsCheckBoxStyle}"
+                                                      Content="Anchor zoom under mouse cursor"
+                                                      Margin="0,0,0,6"
+                                                      Click="ReaderSettingsCheckChanged" />
+
+                                            <ToggleButton x:Name="NavAdvancedToggle" Style="{StaticResource DisclosureToggleStyle}"
+                                                          Content="Advanced tuning"
+                                                          ToolTip="Glide stiffness and zoom step multipliers"
+                                                          Checked="NavAdvancedToggle_Changed" Unchecked="NavAdvancedToggle_Changed" />
+
+                                            <StackPanel x:Name="NavAdvancedPanel" Visibility="Collapsed" Margin="0,6,0,0">
+                                                <Border Background="#24272C" CornerRadius="6" Padding="10,8,10,4">
+                                                    <StackPanel>
+                                                        <Grid Margin="0,0,0,2">
+                                                            <Grid.RowDefinitions>
+                                                                <RowDefinition Height="Auto" />
+                                                                <RowDefinition Height="Auto" />
+                                                                <RowDefinition Height="Auto" />
+                                                            </Grid.RowDefinitions>
+                                                            <Grid Grid.Row="0">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="0" Text="Glide stiffness" Style="{StaticResource SettingsLabelStyle}" />
+                                                                <TextBox x:Name="SetStiffnessVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                                         Tag="{Binding ElementName=SetStiffnessSlider}" Text="10.5"
+                                                                         ToolTip="Type a value and press Enter (4.0–22.0)"
+                                                                         LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                                <Button x:Name="SetStiffnessReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                                        Margin="3,0,0,0" Tag="{Binding ElementName=SetStiffnessSlider}" ToolTip="Reset to default (10.5)" Click="SliderReset_Click" />
+                                                            </Grid>
+                                                            <TextBlock Grid.Row="1" Text="How quickly scrolling comes to rest; higher stops sooner (4.0–22.0)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                            <Grid Grid.Row="2" Height="20">
+                                                                <Slider x:Name="SetStiffnessSlider" Style="{StaticResource ModernSliderStyle}" Tag="10.5"
+                                                                        Minimum="4.0" Maximum="22.0" SmallChange="0.5" LargeChange="1.0"
+                                                                        ValueChanged="ReaderSettingsChanged" />
+                                                                <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="13*" />
+                                                                        <ColumnDefinition Width="23*" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                                </Grid>
+                                                            </Grid>
+                                                        </Grid>
+
+                                                        <Grid Margin="0,0,0,2">
+                                                            <Grid.RowDefinitions>
+                                                                <RowDefinition Height="Auto" />
+                                                                <RowDefinition Height="Auto" />
+                                                                <RowDefinition Height="Auto" />
+                                                            </Grid.RowDefinitions>
+                                                            <Grid Grid.Row="0">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="0" Text="Ctrl+Wheel zoom step" Style="{StaticResource SettingsLabelStyle}" />
+                                                                <TextBox x:Name="SetWheelZoomVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                                         Tag="{Binding ElementName=SetWheelZoomSlider}" Text="1.14×"
+                                                                         ToolTip="Type a value and press Enter (1.05–1.40)"
+                                                                         LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                                <Button x:Name="SetWheelZoomReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                                        Margin="3,0,0,0" Tag="{Binding ElementName=SetWheelZoomSlider}" ToolTip="Reset to default (1.14×)" Click="SliderReset_Click" />
+                                                            </Grid>
+                                                            <TextBlock Grid.Row="1" Text="Zoom change per Ctrl+wheel notch (1.05–1.40×)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                            <Grid Grid.Row="2" Height="20">
+                                                                <Slider x:Name="SetWheelZoomSlider" Style="{StaticResource ModernSliderStyle}" Tag="1.14"
+                                                                        Minimum="1.05" Maximum="1.40" SmallChange="0.01" LargeChange="0.05"
+                                                                        ValueChanged="ReaderSettingsChanged" />
+                                                                <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="9*" />
+                                                                        <ColumnDefinition Width="26*" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                                </Grid>
+                                                            </Grid>
+                                                        </Grid>
+
+                                                        <Grid Margin="0,0,0,2">
+                                                            <Grid.RowDefinitions>
+                                                                <RowDefinition Height="Auto" />
+                                                                <RowDefinition Height="Auto" />
+                                                                <RowDefinition Height="Auto" />
+                                                            </Grid.RowDefinitions>
+                                                            <Grid Grid.Row="0">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="0" Text="Toolbar button zoom step" Style="{StaticResource SettingsLabelStyle}" />
+                                                                <TextBox x:Name="SetButtonZoomVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                                         Tag="{Binding ElementName=SetButtonZoomSlider}" Text="1.18×"
+                                                                         ToolTip="Type a value and press Enter (1.08–1.50)"
+                                                                         LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                                <Button x:Name="SetButtonZoomReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                                        Margin="3,0,0,0" Tag="{Binding ElementName=SetButtonZoomSlider}" ToolTip="Reset to default (1.18×)" Click="SliderReset_Click" />
+                                                            </Grid>
+                                                            <TextBlock Grid.Row="1" Text="Zoom change per toolbar +/− click (1.08–1.50×)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                            <Grid Grid.Row="2" Height="20">
+                                                                <Slider x:Name="SetButtonZoomSlider" Style="{StaticResource ModernSliderStyle}" Tag="1.18"
+                                                                        Minimum="1.08" Maximum="1.50" SmallChange="0.01" LargeChange="0.05"
+                                                                        ValueChanged="ReaderSettingsChanged" />
+                                                                <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="10*" />
+                                                                        <ColumnDefinition Width="32*" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                                </Grid>
+                                                            </Grid>
+                                                        </Grid>
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}" Margin="0">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Auto-Scroll" Style="{StaticResource SettingsCardTitleStyle}" />
+                                                <Button x:Name="ResetAutoScrollButton" Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Reset section" Tag="AutoScroll" Click="ResetSection_Click" />
+                                            </Grid>
+                                            <CheckBox x:Name="SetAutoScrollEnabledCheck" Style="{StaticResource SettingsCheckBoxStyle}"
+                                                      Content="Enable auto-scroll"
+                                                      Click="ReaderSettingsCheckChanged" />
+                                            <TextBlock Text="Adds the toolbar button, the A shortcut, and middle-click scrolling." Style="{StaticResource SettingsHintStyle}" Margin="0,3,0,10" />
+
+                                            <StackPanel x:Name="SetAutoScrollOptionsPanel">
+                                                <Grid Margin="0,0,0,8">
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <Grid Grid.Row="0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="Scroll speed" Style="{StaticResource SettingsLabelStyle}" />
+                                                        <TextBox x:Name="SetAutoSpeedVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                                 Tag="{Binding ElementName=SetAutoSpeedSlider}" Text="48 px/s"
+                                                                 ToolTip="Type a value and press Enter (10–240 px/s)"
+                                                                 LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                        <Button x:Name="SetAutoSpeedReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                                Margin="3,0,0,0" Tag="{Binding ElementName=SetAutoSpeedSlider}" ToolTip="Reset to default (48 px/s)" Click="SliderReset_Click" />
+                                                    </Grid>
+                                                    <TextBlock Grid.Row="1" Text="Scroll speed while auto-scroll is running (10–240 px/s)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                    <Grid Grid.Row="2" Height="20">
+                                                        <Slider x:Name="SetAutoSpeedSlider" Style="{StaticResource ModernSliderStyle}" Tag="48"
+                                                                Minimum="10" Maximum="240" TickFrequency="2" IsSnapToTickEnabled="True"
+                                                                ValueChanged="ReaderSettingsChanged" />
+                                                        <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="19*" />
+                                                                <ColumnDefinition Width="96*" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                        </Grid>
+                                                    </Grid>
+                                                </Grid>
+                                                <CheckBox x:Name="SetPauseAutoWheelCheck" Style="{StaticResource SettingsCheckBoxStyle}"
+                                                          Content="Pause auto-scroll when using mouse wheel"
+                                                          Click="ReaderSettingsCheckChanged" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- ============ MARKDOWN ============ -->
+                                <StackPanel x:Name="SettingsPanelMarkdown" Visibility="Collapsed">
+                                    <Border x:Name="MdPdfNote"
+                                            Background="#2B323D"
+                                            BorderBrush="#3B475A"
+                                            BorderThickness="1"
+                                            CornerRadius="7"
+                                            Padding="10,8"
+                                            Margin="0,0,0,10">
+                                        <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0" Foreground="#B4BFD0"
+                                                   Text="Markdown settings apply to .md files. Open a Markdown document to preview them live; PDFs use the Reading and Navigation tabs." />
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Theme" Style="{StaticResource SettingsCardTitleStyle}" />
+                                                <Button x:Name="ResetMdThemeButton" Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Reset section" Tag="MarkdownTheme" Click="ResetSection_Click" />
+                                            </Grid>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Active theme" Style="{StaticResource SettingsLabelStyle}" />
+                                                <ComboBox x:Name="SetMdThemeCombo" Grid.Column="1"
+                                                          Style="{StaticResource DarkComboBoxStyle}"
+                                                          Width="190" Height="30"
+                                                          SelectionChanged="SetMdThemeCombo_SelectionChanged" />
+                                            </Grid>
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0"
+                                                       Text="Reading theme for Markdown files. The toolbar moon switches between light and dark Markdown themes; it is independent of PDF dark mode and the dark app chrome." />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <TextBlock Text="Custom CSS" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,8"
+                                                       Text="Import a .css stylesheet to override theme colors and typography. Remove custom is enabled while an imported theme is selected." />
+                                            <WrapPanel>
+                                                <Button Style="{StaticResource PresetButtonStyle}"
+                                                        Content="Import .css…"
+                                                        Padding="12,6"
+                                                        FontSize="12"
+                                                        Margin="0,0,6,6"
+                                                        Click="ImportCss_Click" />
+                                                <Button Style="{StaticResource PresetButtonStyle}"
+                                                        Content="Starter CSS + guide"
+                                                        Padding="12,6"
+                                                        FontSize="12"
+                                                        Margin="0,0,6,6"
+                                                        Click="CreateStarterStyle_Click" />
+                                                <Button x:Name="RemoveCssButton"
+                                                        Style="{StaticResource PresetButtonStyle}"
+                                                        Content="Remove custom"
+                                                        Padding="12,6"
+                                                        FontSize="12"
+                                                        Margin="0,0,6,6"
+                                                        IsEnabled="False"
+                                                        ToolTip="Available when an imported CSS theme is selected"
+                                                        Click="RemoveCss_Click" />
+                                                <Button Style="{StaticResource PresetButtonStyle}"
+                                                        Content="Open styles folder"
+                                                        Padding="12,6"
+                                                        FontSize="12"
+                                                        Margin="0,0,0,6"
+                                                        Click="OpenStylesFolder_Click" />
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}" Margin="0">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Typography &amp; layout" Style="{StaticResource SettingsCardTitleStyle}" />
+                                                <Button x:Name="ResetMdLayoutButton" Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Reset section" Tag="MarkdownLayout" Click="ResetSection_Click" />
+                                            </Grid>
+
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Base font size" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetMdFontVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                             Tag="{Binding ElementName=SetMdFontSlider}" Text="15 px"
+                                                             ToolTip="Type a value and press Enter (11–26 px)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetMdFontReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetMdFontSlider}" ToolTip="Reset to default (15 px)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Base text size for Markdown documents (11–26 px)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetMdFontSlider" Style="{StaticResource ModernSliderStyle}" Tag="15"
+                                                            Minimum="11" Maximum="26" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                            ValueChanged="MdSettingsSlider_ValueChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="4*" />
+                                                            <ColumnDefinition Width="11*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Reading column width" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetMdWidthVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                             Tag="{Binding ElementName=SetMdWidthSlider}" Text="820 px"
+                                                             ToolTip="Type a value and press Enter (560–1400 px)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetMdWidthReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetMdWidthSlider}" ToolTip="Reset to default (820 px)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Maximum line width of the reading column (560–1400 px)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetMdWidthSlider" Style="{StaticResource ModernSliderStyle}" Tag="820"
+                                                            Minimum="560" Maximum="1400" TickFrequency="20" IsSnapToTickEnabled="True"
+                                                            ValueChanged="MdSettingsSlider_ValueChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="13*" />
+                                                            <ColumnDefinition Width="29*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Line height" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetMdLineHeightVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                             Tag="{Binding ElementName=SetMdLineHeightSlider}" Text="1.55×"
+                                                             ToolTip="Type a value and press Enter (1.20–2.00)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetMdLineHeightReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetMdLineHeightSlider}" ToolTip="Reset to default (1.55×)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Vertical spacing between lines of text (1.20–2.00×)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetMdLineHeightSlider" Style="{StaticResource ModernSliderStyle}" Tag="1.55"
+                                                            Minimum="1.20" Maximum="2.00" SmallChange="0.05" LargeChange="0.10"
+                                                            ValueChanged="MdSettingsSlider_ValueChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="7*" />
+                                                            <ColumnDefinition Width="9*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+
+                                            <CheckBox x:Name="SetMdCenterCheck" Style="{StaticResource SettingsCheckBoxStyle}"
+                                                      Content="Center reading column"
+                                                      Click="MdCenterCheck_Click" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- ============ ADVANCED ============ -->
+                                <StackPanel x:Name="SettingsPanelAdvanced" Visibility="Collapsed">
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,6">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Performance &amp; cache" Style="{StaticResource SettingsCardTitleStyle}" />
+                                                <Button x:Name="ResetAdvancedButton" Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Reset section" Tag="Advanced" Click="ResetSection_Click" />
+                                            </Grid>
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,6"
+                                                       Text="Engine, memory, and diagnostics tuning. The defaults work well for most documents." />
+
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Pages to preload ahead" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetPrefetchVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                             Tag="{Binding ElementName=SetPrefetchSlider}" Text="4 pages"
+                                                             ToolTip="Type a value and press Enter (1–10)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetPrefetchReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetPrefetchSlider}" ToolTip="Reset to default (4 pages)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Render upcoming pages in the background for smoother scrolling (1–10)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetPrefetchSlider" Style="{StaticResource ModernSliderStyle}" Tag="4"
+                                                            Minimum="1" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                            ValueChanged="ReaderSettingsChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="3*" />
+                                                            <ColumnDefinition Width="6*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Page cache memory" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetCacheMbVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                             Tag="{Binding ElementName=SetCacheMbSlider}" Text="256 MB"
+                                                             ToolTip="Type a value and press Enter (64–1024 MB)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetCacheMbReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetCacheMbSlider}" ToolTip="Reset to default (256 MB)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Higher values use more RAM for faster back-and-forth scrolling (64–1024 MB)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetCacheMbSlider" Style="{StaticResource ModernSliderStyle}" Tag="256"
+                                                            Minimum="64" Maximum="1024" TickFrequency="32" IsSnapToTickEnabled="True"
+                                                            ValueChanged="ReaderSettingsChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="1*" />
+                                                            <ColumnDefinition Width="4*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+
+                                            <Grid Margin="0,0,0,2">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Sharp render delay" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetDebounceVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                             Tag="{Binding ElementName=SetDebounceSlider}" Text="120 ms"
+                                                             ToolTip="Type a value and press Enter (40–300 ms)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetDebounceReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetDebounceSlider}" ToolTip="Reset to default (120 ms)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Wait before sharpening zoomed pages to keep scrolling smooth (40–300 ms)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetDebounceSlider" Style="{StaticResource ModernSliderStyle}" Tag="120"
+                                                            Minimum="40" Maximum="300" TickFrequency="10" IsSnapToTickEnabled="True"
+                                                            ValueChanged="ReaderSettingsChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="4*" />
+                                                            <ColumnDefinition Width="9*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}" Margin="0">
+                                        <StackPanel>
+                                            <TextBlock Text="Diagnostics" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,8" />
+                                            <CheckBox x:Name="SetPerfOverlayCheck" Style="{StaticResource SettingsCheckBoxStyle}"
+                                                      Content="Developer stats overlay"
+                                                      Click="PerfOverlayCheck_Click" />
+                                            <TextBlock Text="Shows FPS, render timings, memory use, and scroll speed." Style="{StaticResource SettingsHintStyle}" Margin="0,3,0,12" />
+
+                                            <CheckBox x:Name="SetVSyncCheck" Style="{StaticResource SettingsCheckBoxStyle}"
+                                                      Content="Sync animation to display refresh (VSync)"
+                                                      Click="VSyncCheck_Click" />
+                                            <TextBlock Text="On: smooth, tear-free motion. Off: lower latency, but frames may tear." Style="{StaticResource SettingsHintStyle}" Margin="0,3,0,0" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Grid>
+                        </ScrollViewer>
+
+                        <!-- Footer -->
+                        <Border Grid.Row="2" Grid.ColumnSpan="2" BorderBrush="#32353D" BorderThickness="0,1,0,0" Padding="14,9,12,9">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" HorizontalAlignment="Left" Style="{StaticResource LinkButtonStyle}"
+                                        Content="Reset all…" ToolTip="Reset every setting to its default (asks first)"
+                                        Click="ResetAllSettings_Click" />
+                                <TextBlock Grid.Column="1" Text="Saved automatically" Foreground="{StaticResource TextMutedBrush}"
+                                           FontSize="11" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                <Button Grid.Column="2" Style="{StaticResource PrimaryPillButtonStyle}"
+                                        Content="Close" Padding="20,6" FontSize="12.5"
+                                        Click="CloseSettingsPage_Click" />
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Border>
             </Grid>
         </Grid>
     </Border>
