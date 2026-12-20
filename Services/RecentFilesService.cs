@@ -27,6 +27,14 @@ public sealed class RecentFilesService
         Directory.CreateDirectory(dir);
         _stateFilePath = Path.Combine(dir, "state.json");
         Load();
+
+        // A fresh state (no file yet, or an unreadable file) starts at the current version.
+        // Legacy files were already migrated to the matching model preset in Load().
+        if (State.ChatSettingsVersion < ChatModelPresets.CurrentSettingsVersion)
+        {
+            State.Chat ??= new ChatSettings();
+            State.ChatSettingsVersion = ChatModelPresets.CurrentSettingsVersion;
+        }
     }
 
     public void Load()
@@ -43,6 +51,27 @@ public sealed class RecentFilesService
                     .OrderByDescending(f => f.LastOpenedUtc)
                     .Take(MaxRecentFiles)
                     .ToList();
+
+                if (string.IsNullOrWhiteSpace(loaded.ChatModel))
+                    loaded.ChatModel = ChatModelPresets.RecommendedChatModel;
+                if (string.IsNullOrWhiteSpace(loaded.ChatEmbeddingModel) && string.IsNullOrWhiteSpace(loaded.EmbeddingModel))
+                    loaded.ChatEmbeddingModel = ChatModelPresets.RecommendedEmbeddingModel;
+
+                loaded.Chat ??= new ChatSettings();
+                if (loaded.ChatSettingsVersion < ChatModelPresets.CurrentSettingsVersion)
+                {
+                    // State saved before chat tuning existed: start from the preset for the
+                    // already-selected model so small Granite gets its guardrails immediately.
+                    loaded.Chat = ChatModelPresets.ForModel(loaded.ChatModel);
+                    loaded.ChatSettingsVersion = ChatModelPresets.CurrentSettingsVersion;
+                }
+                loaded.Chat.Normalize();
+                loaded.ChatDecisionModel = (loaded.ChatDecisionModel ?? string.Empty).Trim();
+                loaded.DecisionRelevanceThreshold = Math.Round(Math.Clamp(
+                    loaded.DecisionRelevanceThreshold,
+                    ChatModelPresets.MinDecisionRelevanceThreshold,
+                    ChatModelPresets.MaxDecisionRelevanceThreshold), 2);
+
                 State = loaded;
             }
         }
@@ -56,6 +85,13 @@ public sealed class RecentFilesService
     {
         try
         {
+            State.Chat ??= new ChatSettings();
+            State.Chat.Normalize();
+            State.ChatDecisionModel = (State.ChatDecisionModel ?? string.Empty).Trim();
+            State.DecisionRelevanceThreshold = Math.Round(Math.Clamp(
+                State.DecisionRelevanceThreshold,
+                ChatModelPresets.MinDecisionRelevanceThreshold,
+                ChatModelPresets.MaxDecisionRelevanceThreshold), 2);
             var json = JsonSerializer.Serialize(State, JsonOptions);
             File.WriteAllText(_stateFilePath, json);
         }

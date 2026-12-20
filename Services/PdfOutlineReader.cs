@@ -2,6 +2,7 @@ using System.IO;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows;
+using SnappyPdfViewer.Models;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Outline;
 
@@ -56,6 +57,40 @@ public static class PdfOutlineReader
             // Non-fatal: PDFs without valid bookmarks simply display an empty outline state.
         }
         return entries;
+    }
+
+    /// <summary>
+    /// Finds the outline section the given page belongs to. The active section is the last outline
+    /// entry starting at or before the page; it runs until the next entry at the same or a higher
+    /// level (so a parent chapter includes its nested subsections).
+    /// </summary>
+    public static PdfSection? ResolveSection(IReadOnlyList<OutlineEntry> entries, int pageIndex, int pageCount)
+    {
+        if (entries.Count == 0 || pageCount <= 0) return null;
+        pageIndex = Math.Clamp(pageIndex, 0, pageCount - 1);
+
+        int activeIndex = -1;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].PageIndex <= pageIndex) activeIndex = i;
+            else break;
+        }
+        if (activeIndex < 0) return null;
+
+        var active = entries[activeIndex];
+        int start = Math.Clamp(active.PageIndex, 0, pageCount - 1);
+        int end = pageCount - 1;
+        for (int i = activeIndex + 1; i < entries.Count; i++)
+        {
+            var next = entries[i];
+            if (next.Level <= active.Level)
+            {
+                end = next.PageIndex > start ? next.PageIndex - 1 : start;
+                break;
+            }
+        }
+        end = Math.Clamp(end, start, pageCount - 1);
+        return new PdfSection(active.Title, start, end);
     }
 
     private static void Flatten(

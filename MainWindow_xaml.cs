@@ -28,6 +28,8 @@ public partial class MainWindow : Window
     private readonly MarkdownStylesheetService _mdStyles = new();
     private readonly OllamaEmbeddingService _ollamaEmbeddings = new();
     private readonly OllamaChatService _ollamaChat = new();
+    private const string DecisionFilterOff = "Off";
+    private readonly OllamaDecisionService _ollamaDecision = new();
     private readonly Dictionary<string, ChatSession> _chatSessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _chatScrollTimer;
     private readonly ObservableCollection<ThumbnailItem> _thumbnails = new();
@@ -40,6 +42,9 @@ public partial class MainWindow : Window
     private bool _suppressFilterEvents;
     private bool _suppressReaderSettingsEvents;
     private bool _suppressMdSettingsEvents;
+    private bool _suppressChatSettingsEvents;
+    private bool _suppressChatModelPresetApply;
+    private bool _suppressChatScopeEvents;
     private bool _suppressOutlineStateSave;
 
     // Dark-filter drags update the page preview live, but persist state and refresh the
@@ -98,6 +103,11 @@ public partial class MainWindow : Window
     private string _lastQuery = string.Empty;
 
     // Document chat state.
+    private const double ChatPanelMinWidth = 320;
+    private const double ChatPanelDefaultWidth = 420;
+    private const double ChatPanelMaxWidth = 680;
+    private const double ChatPanelMaxWindowFraction = 0.46;
+    private const double ChatBubbleMaxWidthCap = 620;
     private ChatSession? _activeChatSession;
     private CancellationTokenSource? _chatCts;
     private bool _chatBusy;
@@ -105,7 +115,7 @@ public partial class MainWindow : Window
     private bool _chatModelsLoading;
     private bool _chatDocumentIsMarkdown;
     private string? _chatDocumentPath;
-    private const int ChatPassagesToRetrieve = 6;
+    private double _lastChatResponsiveWidth = -1;
 
     // Optional performance HUD state.
     private readonly FrameMetricsMonitor _frameMonitor = new();
@@ -154,9 +164,19 @@ public partial class MainWindow : Window
             (SetMdLineHeightReset, SetMdLineHeightSlider),
             (SetPrefetchReset, SetPrefetchSlider),
             (SetCacheMbReset, SetCacheMbSlider),
-            (SetDebounceReset, SetDebounceSlider)
+            (SetDebounceReset, SetDebounceSlider),
+            (SetChatTempReset, SetChatTempSlider),
+            (SetChatPassagesReset, SetChatPassagesSlider),
+            (SetChatContextReset, SetChatContextSlider),
+            (SetChatHistoryReset, SetChatHistorySlider),
+            (SetChatDecisionThresholdReset, SetChatDecisionThresholdSlider)
         };
-        SizeChanged += (_, _) => UpdateSettingsDrawerWidth();
+        SizeChanged += (_, _) =>
+        {
+            UpdateSettingsDrawerWidth();
+            UpdateChatPanelWidthForWindow();
+        };
+        ApplyChatResponsiveLayout(ChatPanelDefaultWidth);
 
         OllamaEndpointBox.Text = _recentFiles.State.OllamaEndpoint;
         if (!string.IsNullOrWhiteSpace(_recentFiles.State.EmbeddingModel))
@@ -171,8 +191,11 @@ public partial class MainWindow : Window
         ChatEndpointBox.Text = _recentFiles.State.OllamaEndpoint;
         if (!string.IsNullOrWhiteSpace(_recentFiles.State.ChatModel))
         {
-            ChatModelBox.ItemsSource = new[] { _recentFiles.State.ChatModel };
+            var savedChatModels = new[] { _recentFiles.State.ChatModel };
+            ChatModelBox.ItemsSource = savedChatModels;
+            SetChatModelCombo.ItemsSource = savedChatModels;
             ChatModelBox.SelectedIndex = 0;
+            SetChatModelCombo.SelectedIndex = 0;
             ChatSetupPanel.Visibility = Visibility.Collapsed;
             ChatSettingsToggle.IsChecked = false;
         }
@@ -181,15 +204,29 @@ public partial class MainWindow : Window
             : _recentFiles.State.EmbeddingModel;
         if (!string.IsNullOrWhiteSpace(savedChatEmbedding))
         {
-            ChatEmbeddingModelBox.ItemsSource = new[] { savedChatEmbedding };
+            var savedEmbeddings = new[] { savedChatEmbedding };
+            ChatEmbeddingModelBox.ItemsSource = savedEmbeddings;
+            SetChatEmbeddingCombo.ItemsSource = savedEmbeddings;
             ChatEmbeddingModelBox.SelectedIndex = 0;
+            SetChatEmbeddingCombo.SelectedIndex = 0;
         }
+        var savedDecisionOptions = string.IsNullOrWhiteSpace(_recentFiles.State.ChatDecisionModel)
+            ? new[] { DecisionFilterOff }
+            : new[] { DecisionFilterOff, _recentFiles.State.ChatDecisionModel };
+        SetChatDecisionModelCombo.ItemsSource = savedDecisionOptions;
+        ChatDecisionModelBox.ItemsSource = savedDecisionOptions;
+        string initialDecision = _recentFiles.State.DecisionModelEnabled && !string.IsNullOrWhiteSpace(_recentFiles.State.ChatDecisionModel)
+            ? _recentFiles.State.ChatDecisionModel
+            : DecisionFilterOff;
+        SetChatDecisionModelCombo.SelectedItem = initialDecision;
+        ChatDecisionModelBox.SelectedItem = initialDecision;
         _chatScrollTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromMilliseconds(120)
         };
         _chatScrollTimer.Tick += (_, _) => ScrollChatToEnd();
         UpdateChatComposerState();
+        SyncChatSettingsPage(_recentFiles.State.Chat ??= new ChatSettings());
 
         _cache = new PageCacheService(_engine);
         _cache.PageRendered += OnCachePageRendered;
@@ -764,6 +801,7 @@ public partial class MainWindow : Window
                     _outlineEntries.Add(e);
                 PrepareOutlineEntries();
                 EmptyOutlineText.Visibility = _outlineEntries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                RefreshChatScopeUi(askIfNeeded: ChatPanel.Visibility == Visibility.Visible);
             });
         }
         catch
@@ -774,6 +812,7 @@ public partial class MainWindow : Window
                 if (string.Equals(_engine.FilePath, filePath, StringComparison.OrdinalIgnoreCase))
                 {
                     EmptyOutlineText.Visibility = Visibility.Visible;
+                    RefreshChatScopeUi(askIfNeeded: false);
                 }
             });
         }
@@ -809,6 +848,8 @@ public partial class MainWindow : Window
     private void OnCurrentPageChanged(int pageIndex)
     {
         PageInputBox.Text = (pageIndex + 1).ToString();
+        if (ChatPanel.Visibility == Visibility.Visible)
+            RefreshChatScopeUi(askIfNeeded: true);
 
         for (int i = 0; i < _thumbnails.Count; i++)
         {
@@ -1098,6 +1139,7 @@ public partial class MainWindow : Window
         SyncReaderSettingsPage(_recentFiles.State.Reader ?? new ReaderSettings());
         SyncMarkdownStyleControls();
         SyncPerformanceOverlayControls();
+        SyncChatSettingsPage(_recentFiles.State.Chat ??= new ChatSettings());
 
         double drawerWidth = Math.Clamp(ActualWidth > 0 ? ActualWidth * 0.52 : 660, 560, 720);
         SettingsColumn.Width = new GridLength(drawerWidth);
@@ -1128,6 +1170,7 @@ public partial class MainWindow : Window
         if (!IsLoaded || SettingsPanelReading is null) return;
         string tab = ReferenceEquals(sender, SettingsTabNavigation) ? "Navigation"
             : ReferenceEquals(sender, SettingsTabMarkdown) ? "Markdown"
+            : ReferenceEquals(sender, SettingsTabChat) ? "Chat"
             : ReferenceEquals(sender, SettingsTabAdvanced) ? "Advanced"
             : "Reading";
         ApplySettingsTab(tab);
@@ -1139,6 +1182,7 @@ public partial class MainWindow : Window
         SettingsPanelReading.Visibility = tab == "Reading" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPanelNavigation.Visibility = tab == "Navigation" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPanelMarkdown.Visibility = tab == "Markdown" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsPanelChat.Visibility = tab == "Chat" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPanelAdvanced.Visibility = tab == "Advanced" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPaneScroll?.ScrollToTop();
         UpdateSettingsContextNotes();
@@ -1147,6 +1191,13 @@ public partial class MainWindow : Window
     private void OpenMarkdownSettingsTab_Click(object sender, RoutedEventArgs e)
     {
         SettingsTabMarkdown.IsChecked = true;
+    }
+
+    private void OpenChatSettingsTab_Click(object sender, RoutedEventArgs e)
+    {
+        _activeSettingsTab = "Chat";
+        OpenSettingsPage();
+        SettingsTabChat.IsChecked = true;
     }
 
     private void NavAdvancedToggle_Changed(object sender, RoutedEventArgs e)
@@ -1319,7 +1370,7 @@ public partial class MainWindow : Window
     private void ResetAllSettings_Click(object sender, RoutedEventArgs e)
     {
         var confirm = MessageBox.Show(this,
-            "Reset all settings to their defaults?\n\nReading, navigation, Markdown, and advanced preferences return to their defaults. Imported CSS files are kept.",
+            "Reset all settings to their defaults?\n\nReading, navigation, Markdown, chat, and advanced preferences return to their defaults. Imported CSS files are kept.",
             "Reset settings", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (confirm != MessageBoxResult.Yes) return;
 
@@ -1334,6 +1385,10 @@ public partial class MainWindow : Window
         md.MaxContentWidth = mdDefaults.MaxContentWidth;
         md.LineHeightMultiplier = mdDefaults.LineHeightMultiplier;
         md.CenterContent = mdDefaults.CenterContent;
+
+        var chatDefaults = ChatModelPresets.DefaultSettings();
+        _recentFiles.State.Chat = chatDefaults.Clone();
+        _recentFiles.State.ChatSettingsVersion = ChatModelPresets.CurrentSettingsVersion;
         _recentFiles.Save();
 
         SyncReaderSettingsPage(defaults);
@@ -1342,11 +1397,18 @@ public partial class MainWindow : Window
         ApplyPerformanceOverlay(false);
         SyncMarkdownStyleControls();
         RenderCurrentMarkdown();
+        SyncChatSettingsPage(chatDefaults);
     }
 
     private void ResetSection_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: string section }) return;
+
+        if (section == "Chat")
+        {
+            ApplyChatSettings(ChatModelPresets.DefaultSettings());
+            return;
+        }
 
         if (section is "MarkdownTheme" or "MarkdownLayout")
         {
@@ -1439,7 +1501,11 @@ public partial class MainWindow : Window
         bool isMdSlider = ReferenceEquals(slider, SetMdFontSlider)
                           || ReferenceEquals(slider, SetMdWidthSlider)
                           || ReferenceEquals(slider, SetMdLineHeightSlider);
-        if (isMdSlider ? _suppressMdSettingsEvents : _suppressReaderSettingsEvents) return;
+        bool isChatSlider = ReferenceEquals(slider, SetChatTempSlider)
+                            || ReferenceEquals(slider, SetChatPassagesSlider)
+                            || ReferenceEquals(slider, SetChatContextSlider)
+                            || ReferenceEquals(slider, SetChatHistorySlider);
+        if (isChatSlider ? _suppressChatSettingsEvents : isMdSlider ? _suppressMdSettingsEvents : _suppressReaderSettingsEvents) return;
 
         if (TryParseLeadingNumber(box.Text, out double parsed))
         {
@@ -1457,7 +1523,11 @@ public partial class MainWindow : Window
         }
 
         // Re-format the box from the canonical (clamped, snapped) value.
-        if (isMdSlider)
+        if (isChatSlider)
+        {
+            UpdateChatSettingsLabels(ReadChatSettingsFromPage());
+        }
+        else if (isMdSlider)
         {
             var md = _recentFiles.State.Markdown ?? new MarkdownSettings();
             UpdateMarkdownStyleLabels(md.FontSize, md.MaxContentWidth, md.LineHeightMultiplier);
@@ -1527,6 +1597,293 @@ public partial class MainWindow : Window
                                         || Math.Abs(md.MaxContentWidth - 820.0) > 1e-6
                                         || Math.Abs(md.LineHeightMultiplier - 1.55) > 1e-6
                                         || !md.CenterContent;
+
+        if (ResetChatButton is not null)
+        {
+            var chat = _recentFiles.State.Chat ?? new ChatSettings();
+            ResetChatButton.IsEnabled = !ChatModelPresets.SettingsEqual(chat, ChatModelPresets.DefaultSettings());
+            SetChatApplyPresetButton.IsEnabled =
+                !ChatModelPresets.SettingsEqual(chat, ChatModelPresets.ForModel(_recentFiles.State.ChatModel));
+        }
+    }
+
+    private void SyncChatSettingsPage(ChatSettings settings)
+    {
+        settings.Normalize();
+        _suppressChatSettingsEvents = true;
+        SetChatThinkingCheck.IsChecked = settings.ThinkingEnabled;
+        SetChatExcerptTitleCheck.IsChecked = settings.PrefixExcerptTitles;
+        SetChatTempSlider.Value = Math.Clamp(settings.Temperature, SetChatTempSlider.Minimum, SetChatTempSlider.Maximum);
+        SetChatPassagesSlider.Value = Math.Clamp(settings.RetrievedPassages, SetChatPassagesSlider.Minimum, SetChatPassagesSlider.Maximum);
+        SetChatContextSlider.Value = Math.Clamp(settings.ContextChars, SetChatContextSlider.Minimum, SetChatContextSlider.Maximum);
+        SetChatHistorySlider.Value = Math.Clamp(settings.HistoryMessages, SetChatHistorySlider.Minimum, SetChatHistorySlider.Maximum);
+        SetChatInstructionsBox.Text = settings.ExtraInstructions ?? string.Empty;
+        SetChatDecisionThresholdSlider.Value = Math.Clamp(
+            _recentFiles.State.DecisionRelevanceThreshold,
+            SetChatDecisionThresholdSlider.Minimum,
+            SetChatDecisionThresholdSlider.Maximum);
+        string decisionSelection = _recentFiles.State.DecisionModelEnabled && !string.IsNullOrWhiteSpace(_recentFiles.State.ChatDecisionModel)
+            ? _recentFiles.State.ChatDecisionModel
+            : DecisionFilterOff;
+        SelectDecisionModelOption(decisionSelection);
+        _suppressChatSettingsEvents = false;
+        UpdateChatSettingsLabels(settings);
+    }
+
+    private void UpdateChatSettingsLabels(ChatSettings s)
+    {
+        SetChatTempVal.Text = s.Temperature.ToString("0.00", CultureInfo.InvariantCulture);
+        SetChatPassagesVal.Text = $"{s.RetrievedPassages} excerpt{(s.RetrievedPassages == 1 ? string.Empty : "s")}";
+        SetChatContextVal.Text = $"{s.ContextChars} chars";
+        SetChatHistoryVal.Text = $"{s.HistoryMessages} message{(s.HistoryMessages == 1 ? string.Empty : "s")}";
+        SetChatDecisionThresholdVal.Text = Math.Round(_recentFiles.State.DecisionRelevanceThreshold, 2)
+            .ToString("0.00", CultureInfo.InvariantCulture);
+        UpdateSliderResetButtons();
+        UpdateChatModelSummary();
+        UpdateSectionResetStates();
+    }
+
+    private ChatSettings ReadChatSettingsFromPage()
+    {
+        var settings = new ChatSettings
+        {
+            ThinkingEnabled = SetChatThinkingCheck.IsChecked == true,
+            Temperature = Math.Round(SetChatTempSlider.Value, 2),
+            RetrievedPassages = (int)Math.Round(SetChatPassagesSlider.Value),
+            ContextChars = (int)Math.Round(SetChatContextSlider.Value),
+            HistoryMessages = (int)Math.Round(SetChatHistorySlider.Value),
+            ExtraInstructions = SetChatInstructionsBox.Text ?? string.Empty,
+            PrefixExcerptTitles = SetChatExcerptTitleCheck.IsChecked == true
+        };
+        settings.Normalize();
+        return settings;
+    }
+
+    private void CommitChatSettings()
+    {
+        var settings = ReadChatSettingsFromPage();
+        if (!string.Equals(SetChatInstructionsBox.Text, settings.ExtraInstructions, StringComparison.Ordinal))
+        {
+            _suppressChatSettingsEvents = true;
+            SetChatInstructionsBox.Text = settings.ExtraInstructions;
+            _suppressChatSettingsEvents = false;
+        }
+        _recentFiles.State.Chat = settings.Clone();
+        _recentFiles.State.ChatSettingsVersion = ChatModelPresets.CurrentSettingsVersion;
+        string decisionSelection = SetChatDecisionModelCombo.SelectedItem as string ?? DecisionFilterOff;
+        bool decisionEnabled = !string.Equals(decisionSelection, DecisionFilterOff, StringComparison.OrdinalIgnoreCase);
+        _recentFiles.State.DecisionModelEnabled = decisionEnabled;
+        if (decisionEnabled) _recentFiles.State.ChatDecisionModel = decisionSelection;
+        SyncQuickDecisionCombo(decisionSelection);
+        _recentFiles.State.DecisionRelevanceThreshold = Math.Round(Math.Clamp(
+            SetChatDecisionThresholdSlider.Value,
+            ChatModelPresets.MinDecisionRelevanceThreshold,
+            ChatModelPresets.MaxDecisionRelevanceThreshold), 2);
+        _recentFiles.Save();
+        UpdateChatSettingsLabels(settings);
+    }
+
+    private void ApplyChatSettings(ChatSettings settings)
+    {
+        settings.Normalize();
+        _recentFiles.State.Chat = settings.Clone();
+        _recentFiles.State.ChatSettingsVersion = ChatModelPresets.CurrentSettingsVersion;
+        _recentFiles.Save();
+        SyncChatSettingsPage(settings);
+    }
+
+    private void UpdateChatModelSummary()
+    {
+        if (SetChatPresetSummary is null) return;
+        var chat = _recentFiles.State.Chat ?? new ChatSettings();
+        chat.Normalize();
+        string model = string.IsNullOrWhiteSpace(_recentFiles.State.ChatModel)
+            ? ChatModelPresets.RecommendedChatModel
+            : _recentFiles.State.ChatModel;
+        bool atPreset = ChatModelPresets.SettingsEqual(chat, ChatModelPresets.ForModel(model));
+        bool atDefault = ChatModelPresets.SettingsEqual(chat, ChatModelPresets.DefaultSettings());
+
+        SetChatPresetSummary.Text = atPreset
+            ? $"Active preset: {ChatModelPresets.PresetName(model)}"
+            : atDefault
+                ? "Active preset: Custom (standard benchmark defaults)"
+                : "Active preset: Custom (modified)";
+        SetChatPresetHint.Text = ChatModelPresets.DescribeForModel(model);
+        if (ChatPresetSummaryText is not null)
+        {
+            ChatPresetSummaryText.Text = $"Preset: {(atPreset ? ChatModelPresets.PresetName(model) : atDefault ? "Benchmark defaults (custom)" : "Custom")}";
+            ChatPresetSummaryText.ToolTip = ChatModelPresets.DescribeForModel(model);
+        }
+    }
+
+    private void ChatSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressChatSettingsEvents || !IsLoaded) return;
+        CommitChatSettings();
+    }
+
+    private void ChatSettingsCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressChatSettingsEvents) return;
+        CommitChatSettings();
+    }
+
+    private void ChatInstructionsBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_suppressChatSettingsEvents || !IsLoaded) return;
+        CommitChatSettings();
+    }
+
+    private void ChatDecisionModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressChatModelPresetApply || _suppressChatSettingsEvents || !IsLoaded) return;
+        if (SetChatDecisionModelCombo.SelectedItem is not string model || string.IsNullOrWhiteSpace(model)) return;
+        ApplyDecisionModelSelection(model);
+    }
+
+    private void ChatDecisionModelBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressChatModelPresetApply || _suppressChatSettingsEvents || !IsLoaded) return;
+        if (ChatDecisionModelBox.SelectedItem is not string model || string.IsNullOrWhiteSpace(model)) return;
+        ApplyDecisionModelSelection(model);
+    }
+
+    private void ApplyDecisionModelSelection(string selection)
+    {
+        if (string.IsNullOrWhiteSpace(selection)) selection = DecisionFilterOff;
+        bool enabled = !string.Equals(selection, DecisionFilterOff, StringComparison.OrdinalIgnoreCase);
+        _recentFiles.State.DecisionModelEnabled = enabled;
+        if (enabled) _recentFiles.State.ChatDecisionModel = selection;
+        _suppressChatModelPresetApply = true;
+        try
+        {
+            SelectDecisionModelOption(selection);
+        }
+        finally
+        {
+            _suppressChatModelPresetApply = false;
+        }
+        _recentFiles.Save();
+        UpdateChatSettingsLabels(_recentFiles.State.Chat ?? new ChatSettings());
+    }
+
+    private void SelectDecisionModelOption(string selection)
+    {
+        if (string.IsNullOrWhiteSpace(selection)) selection = DecisionFilterOff;
+        SetDecisionComboSelection(SetChatDecisionModelCombo, selection);
+        SetDecisionComboSelection(ChatDecisionModelBox, selection);
+    }
+
+    private void SyncQuickDecisionCombo(string selection)
+    {
+        bool previous = _suppressChatModelPresetApply;
+        _suppressChatModelPresetApply = true;
+        try
+        {
+            SetDecisionComboSelection(ChatDecisionModelBox, selection);
+        }
+        finally
+        {
+            _suppressChatModelPresetApply = previous;
+        }
+    }
+
+    private static void SetDecisionComboSelection(ComboBox combo, string selection)
+    {
+        if (combo.ItemsSource is null) return;
+        var options = combo.Items.OfType<string>().ToList();
+        var match = options.FirstOrDefault(option => string.Equals(option, selection, StringComparison.OrdinalIgnoreCase));
+        if (match is not null)
+        {
+            combo.SelectedItem = match;
+        }
+        else if (options.Contains(DecisionFilterOff))
+        {
+            combo.SelectedItem = DecisionFilterOff;
+        }
+    }
+
+    private string GetSelectedChatModel() =>
+        SetChatModelCombo?.SelectedItem as string
+        ?? ChatModelBox.SelectedItem as string
+        ?? _recentFiles.State.ChatModel;
+
+    private string GetSelectedChatEmbeddingModel() =>
+        SetChatEmbeddingCombo?.SelectedItem as string
+        ?? ChatEmbeddingModelBox.SelectedItem as string
+        ?? _recentFiles.State.ChatEmbeddingModel;
+
+    private void ApplyChatModelPreset_Click(object sender, RoutedEventArgs e)
+    {
+        string model = GetSelectedChatModel();
+        ApplyChatSettings(ChatModelPresets.ForModel(model));
+    }
+
+    private void ChatModelBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressChatModelPresetApply || !IsLoaded) return;
+        if (ChatModelBox.SelectedItem is not string model || string.IsNullOrWhiteSpace(model)) return;
+        ApplyChatModelSelection(model);
+    }
+
+    private void SetChatModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressChatModelPresetApply || !IsLoaded) return;
+        if (SetChatModelCombo.SelectedItem is not string model || string.IsNullOrWhiteSpace(model)) return;
+        ApplyChatModelSelection(model);
+    }
+
+    private void ApplyChatModelSelection(string model)
+    {
+        _suppressChatModelPresetApply = true;
+        try
+        {
+            if (!string.Equals(ChatModelBox.SelectedItem as string, model, StringComparison.Ordinal))
+                ChatModelBox.SelectedItem = model;
+            if (!string.Equals(SetChatModelCombo.SelectedItem as string, model, StringComparison.Ordinal))
+                SetChatModelCombo.SelectedItem = model;
+            _recentFiles.State.ChatModel = model;
+        }
+        finally
+        {
+            _suppressChatModelPresetApply = false;
+        }
+
+        // Choosing a different model applies its recommended preset; manual tweaks made
+        // afterward remain in effect until the model is switched again or defaults are restored.
+        ApplyChatSettings(ChatModelPresets.ForModel(model));
+    }
+
+    private void ChatEmbeddingModelBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressChatModelPresetApply || !IsLoaded) return;
+        if (ChatEmbeddingModelBox.SelectedItem is not string model || string.IsNullOrWhiteSpace(model)) return;
+        ApplyChatEmbeddingSelection(model);
+    }
+
+    private void SetChatEmbeddingCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressChatModelPresetApply || !IsLoaded) return;
+        if (SetChatEmbeddingCombo.SelectedItem is not string model || string.IsNullOrWhiteSpace(model)) return;
+        ApplyChatEmbeddingSelection(model);
+    }
+
+    private void ApplyChatEmbeddingSelection(string model)
+    {
+        _suppressChatModelPresetApply = true;
+        try
+        {
+            if (!string.Equals(ChatEmbeddingModelBox.SelectedItem as string, model, StringComparison.Ordinal))
+                ChatEmbeddingModelBox.SelectedItem = model;
+            if (!string.Equals(SetChatEmbeddingCombo.SelectedItem as string, model, StringComparison.Ordinal))
+                SetChatEmbeddingCombo.SelectedItem = model;
+            _recentFiles.State.ChatEmbeddingModel = model;
+        }
+        finally
+        {
+            _suppressChatModelPresetApply = false;
+        }
+        _recentFiles.Save();
     }
 
     private void SyncMarkdownStyleControls()
@@ -2790,7 +3147,116 @@ public partial class MainWindow : Window
     private sealed class ChatSession
     {
         public ObservableCollection<ChatMessageItem> Messages { get; } = new();
+        public ChatScopeMode ScopeMode { get; set; } = ChatScopeMode.EntirePdf;
+        public bool ScopeChosen { get; set; }
     }
+
+    private const string ChatScopeEntirePdfLabel = "Entire PDF";
+    private const string ChatScopeCurrentSectionPrefix = "Current section: ";
+    private const string ChatScopeUnavailableLabel = "Current section (not available on this page)";
+
+    private bool TryGetCurrentPdfSection(out PdfSection section)
+    {
+        section = null!;
+        if (_isMarkdownOpen || !_engine.IsOpen || _engine.PageCount <= 0) return false;
+        if (_outlineEntries.Count == 0) return false;
+        var resolved = PdfOutlineReader.ResolveSection(_outlineEntries, PdfCanvas.CurrentPageIndex, _engine.PageCount);
+        if (resolved is null) return false;
+        section = resolved;
+        return true;
+    }
+
+    private static string TruncateScopeTitle(string title, int maxLength = 44)
+    {
+        string clean = string.Join(' ', (title ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (clean.Length == 0) clean = "(Untitled)";
+        return clean.Length <= maxLength ? clean : clean[..(maxLength - 1)].TrimEnd() + "…";
+    }
+
+    private void RefreshChatScopeUi(bool askIfNeeded = false)
+    {
+        if (ChatScopeBox is null || ChatScopeRow is null || ChatScopePrompt is null) return;
+
+        bool isPdfDocument = HasActiveDocument && !_isMarkdownOpen && _engine.IsOpen && _chatDocumentPath is not null;
+        ChatScopeRow.Visibility = isPdfDocument ? Visibility.Visible : Visibility.Collapsed;
+
+        var session = _activeChatSession;
+        PdfSection? section = isPdfDocument && TryGetCurrentPdfSection(out var currentSection) ? currentSection : null;
+        ChatScopeMode mode = session?.ScopeMode ?? ChatScopeMode.EntirePdf;
+
+        var options = new List<string> { ChatScopeEntirePdfLabel };
+        if (section is not null)
+            options.Add(ChatScopeCurrentSectionPrefix + TruncateScopeTitle(section.Title));
+        else if (mode == ChatScopeMode.CurrentSection)
+            options.Add(ChatScopeUnavailableLabel);
+
+        _suppressChatScopeEvents = true;
+        try
+        {
+            ChatScopeBox.ItemsSource = options;
+            string selected = mode == ChatScopeMode.CurrentSection ? options[^1] : ChatScopeEntirePdfLabel;
+            ChatScopeBox.SelectedItem = selected;
+            ChatScopeBox.IsEnabled = isPdfDocument && section is not null;
+        }
+        finally
+        {
+            _suppressChatScopeEvents = false;
+        }
+
+        string scopeTooltip = section is not null
+            ? $"Entire PDF ({_engine.PageCount} page{(_engine.PageCount == 1 ? string.Empty : "s")}) or current section: “{section.Title}” ({section.PageRangeLabel}). Applies to your next question."
+            : _outlineEntries.Count == 0
+                ? "This PDF has no outline, so chat considers the entire document."
+                : mode == ChatScopeMode.CurrentSection
+                    ? "No outlined section contains the current page. Choose Entire PDF or navigate into a section."
+                    : "This PDF has an outline. Navigate into a section to chat about just that section.";
+        ChatScopeBox.ToolTip = scopeTooltip;
+
+        bool showPrompt = askIfNeeded
+                          && ChatPanel.Visibility == Visibility.Visible
+                          && isPdfDocument
+                          && session is not null
+                          && !session.ScopeChosen
+                          && section is not null;
+        ChatScopePrompt.Visibility = showPrompt ? Visibility.Visible : Visibility.Collapsed;
+        if (section is not null)
+        {
+            ChatScopePromptHint.Text =
+                $"This PDF has an outline. Consider the entire document, or only “{section.Title}” ({section.PageRangeLabel}) where you are reading now.";
+            ChatScopeWholeButton.Content = $"Entire PDF ({_engine.PageCount} page{(_engine.PageCount == 1 ? string.Empty : "s")})";
+            ChatScopeSectionButton.Content = $"Current section ({section.PageRangeLabel})";
+            ChatScopeSectionButton.ToolTip = section.Title;
+            ChatScopeSectionButton.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ChatScopePromptHint.Text = string.Empty;
+            ChatScopeSectionButton.Visibility = Visibility.Collapsed;
+        }
+
+        if (ChatPanel.Visibility == Visibility.Visible) UpdateChatEmptyState();
+    }
+
+    private void SetChatScope(ChatScopeMode mode, bool chosenByUser)
+    {
+        if (_activeChatSession is null) return;
+        _activeChatSession.ScopeMode = mode;
+        if (chosenByUser) _activeChatSession.ScopeChosen = true;
+        RefreshChatScopeUi(askIfNeeded: false);
+    }
+
+    private void ChatScopeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressChatScopeEvents || !IsLoaded) return;
+        if (ChatScopeBox.SelectedIndex < 0) return;
+        SetChatScope(ChatScopeBox.SelectedIndex == 0 ? ChatScopeMode.EntirePdf : ChatScopeMode.CurrentSection, chosenByUser: true);
+    }
+
+    private void ChatScopeWholeButton_Click(object sender, RoutedEventArgs e) =>
+        SetChatScope(ChatScopeMode.EntirePdf, chosenByUser: true);
+
+    private void ChatScopeSectionButton_Click(object sender, RoutedEventArgs e) =>
+        SetChatScope(ChatScopeMode.CurrentSection, chosenByUser: true);
 
     private void ChatToggleButton_Click(object sender, RoutedEventArgs e)
     {
@@ -2808,9 +3274,67 @@ public partial class MainWindow : Window
     {
         if (ChatPanel.Visibility == Visibility.Visible && ChatColumn.Width.IsAbsolute && ChatColumn.Width.Value > 0)
         {
-            _recentFiles.State.ChatPanelWidth = Math.Clamp(ChatColumn.Width.Value, 300, 600);
+            double clamped = ClampChatPanelWidth(ChatColumn.Width.Value);
+            ChatColumn.Width = new GridLength(clamped);
+            ApplyChatResponsiveLayout(clamped);
+            _recentFiles.State.ChatPanelWidth = clamped;
             _recentFiles.Save();
         }
+    }
+
+    private void ChatPanel_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        ApplyChatResponsiveLayout(e.NewSize.Width);
+
+    private double GetMaxChatPanelWidth()
+    {
+        double windowWidth = ActualWidth > 0 ? ActualWidth : Width;
+        double fractionCap = windowWidth > 0 ? windowWidth * ChatPanelMaxWindowFraction : ChatPanelMaxWidth;
+        return Math.Max(ChatPanelMinWidth, Math.Min(ChatPanelMaxWidth, fractionCap));
+    }
+
+    private double ClampChatPanelWidth(double width)
+    {
+        if (double.IsNaN(width) || width <= 0) width = ChatPanelDefaultWidth;
+        return Math.Clamp(width, ChatPanelMinWidth, GetMaxChatPanelWidth());
+    }
+
+    private void UpdateChatPanelWidthForWindow()
+    {
+        if (ChatPanel.Visibility != Visibility.Visible || !ChatColumn.Width.IsAbsolute) return;
+        double clamped = ClampChatPanelWidth(ChatColumn.Width.Value);
+        if (Math.Abs(clamped - ChatColumn.Width.Value) > 0.5)
+        {
+            ChatColumn.Width = new GridLength(clamped);
+            ApplyChatResponsiveLayout(clamped);
+        }
+    }
+
+    /// <summary>
+    /// Sizes chat bubbles and typography from the panel's current width: compact when narrow,
+    /// roomy when dragged wider, with caps so line lengths stay readable.
+    /// </summary>
+    private void ApplyChatResponsiveLayout(double panelWidth)
+    {
+        if (double.IsNaN(panelWidth) || panelWidth <= 0) panelWidth = ChatPanelDefaultWidth;
+        if (Math.Abs(panelWidth - _lastChatResponsiveWidth) < 0.5) return;
+        _lastChatResponsiveWidth = panelWidth;
+
+        double t = Math.Clamp((panelWidth - ChatPanelMinWidth) / (ChatPanelMaxWidth - ChatPanelMinWidth), 0, 1);
+        double messageFont = Math.Round(13.0 + t * 3.0, 1);
+        double inspectFont = Math.Round(Math.Clamp(messageFont - 2.2, 10.5, 13.5), 1);
+        double metaFont = Math.Round(Math.Clamp(messageFont - 3.2, 9.8, 12.2), 1);
+        double headingFont = Math.Round(Math.Clamp(inspectFont + 0.5, 11.5, 14), 1);
+        double inputFont = Math.Round(Math.Clamp(messageFont + 0.2, 13.2, 16.2), 1);
+
+        var resources = ChatPanel.Resources;
+        resources["ChatBubbleMaxWidth"] = Math.Round(Math.Clamp(panelWidth - 24, 260, ChatBubbleMaxWidthCap), 1);
+        resources["ChatMessageFontSize"] = messageFont;
+        resources["ChatMessageLineHeight"] = Math.Round(messageFont * 1.45, 1);
+        resources["ChatInspectFontSize"] = inspectFont;
+        resources["ChatInspectLineHeight"] = Math.Round(inspectFont * 1.42, 1);
+        resources["ChatInspectHeadingFontSize"] = headingFont;
+        resources["ChatMetaFontSize"] = metaFont;
+        resources["ChatInputFontSize"] = inputFont;
     }
 
     private void SetChatPanelVisible(bool visible, bool save = true, bool focusInput = true)
@@ -2818,9 +3342,11 @@ public partial class MainWindow : Window
         if (ChatToggleButton.IsChecked != visible) ChatToggleButton.IsChecked = visible;
         ChatPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         ChatSplitter.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        double chatWidth = ClampChatPanelWidth(_recentFiles.State.ChatPanelWidth);
         ChatColumn.Width = visible
-            ? new GridLength(Math.Clamp(_recentFiles.State.ChatPanelWidth, 300, 600))
+            ? new GridLength(chatWidth)
             : new GridLength(0);
+        if (visible) ApplyChatResponsiveLayout(chatWidth);
 
         if (save)
         {
@@ -2831,11 +3357,13 @@ public partial class MainWindow : Window
         if (visible)
         {
             UpdateChatForDocument();
+            RefreshChatScopeUi(askIfNeeded: true);
             _ = EnsureChatModelsLoadedAsync();
             if (focusInput) ChatInputBox.Focus();
         }
         else
         {
+            ChatScopePrompt.Visibility = Visibility.Collapsed;
             CancelChat();
         }
     }
@@ -2863,6 +3391,7 @@ public partial class MainWindow : Window
         _activeChatSession = session;
         ChatMessagesList.ItemsSource = session.Messages;
         ChatDocumentNameText.Text = Path.GetFileName(filePath);
+        RefreshChatScopeUi(askIfNeeded: false);
         if (ChatPanel.Visibility == Visibility.Visible) _ = EnsureChatModelsLoadedAsync();
         UpdateChatEmptyState();
         UpdateChatComposerState();
@@ -2904,9 +3433,19 @@ public partial class MainWindow : Window
         else
         {
             ChatEmptyTitle.Text = "Ask this document anything";
-            ChatEmptySubtitle.Text = _chatDocumentIsMarkdown
-                ? "Answers are grounded in this Markdown file using local Ollama embeddings. Nothing leaves your machine."
-                : "Answers are grounded in the PDF's text using local Ollama embeddings. Nothing leaves your machine.";
+            if (_chatDocumentIsMarkdown)
+            {
+                ChatEmptySubtitle.Text = "Answers are grounded in this Markdown file using local Ollama embeddings. Nothing leaves your machine.";
+            }
+            else if ((_activeChatSession?.ScopeMode ?? ChatScopeMode.EntirePdf) == ChatScopeMode.CurrentSection &&
+                     TryGetCurrentPdfSection(out var section))
+            {
+                ChatEmptySubtitle.Text = $"Answers are grounded in the current section, “{section.Title}” ({section.PageRangeLabel}), using local Ollama embeddings. Nothing leaves your machine.";
+            }
+            else
+            {
+                ChatEmptySubtitle.Text = "Answers are grounded in the PDF's text using local Ollama embeddings. Nothing leaves your machine.";
+            }
         }
     }
 
@@ -2916,7 +3455,9 @@ public partial class MainWindow : Window
 
         bool hasDocument = HasActiveDocument;
         bool canSend = hasDocument && !_chatBusy && !string.IsNullOrWhiteSpace(ChatInputBox.Text);
-        ChatInputBox.IsEnabled = hasDocument && !_chatBusy;
+        // Keep the composer enabled while an answer streams so it never loses keyboard focus (and
+        // the user can start typing the next question); only the send button is gated on _chatBusy.
+        ChatInputBox.IsEnabled = hasDocument;
         ChatSendButton.IsEnabled = canSend;
         ChatSendButton.Opacity = canSend ? 1.0 : 0.4;
         ChatStopButton.Visibility = _chatBusy ? Visibility.Visible : Visibility.Collapsed;
@@ -2932,23 +3473,29 @@ public partial class MainWindow : Window
             : "Enter to send · Shift+Enter for a new line";
     }
 
+    private void ShowChatModelsStatus(string text)
+    {
+        if (ChatModelsStatus is not null) ChatModelsStatus.Text = text;
+        if (SetChatModelsStatus is not null) SetChatModelsStatus.Text = text;
+    }
+
     private async Task EnsureChatModelsLoadedAsync(bool force = false)
     {
         if (_chatModelsLoading || (_chatModelsLoaded && !force)) return;
         _chatModelsLoading = true;
-        ChatModelsStatus.Text = "Loading models…";
+        ShowChatModelsStatus("Loading models…");
         try
         {
-            var models = await _ollamaChat.GetModelsAsync(ChatEndpointBox.Text);
+            var models = await _ollamaChat.GetModelDescriptorsAsync(ChatEndpointBox.Text);
             PopulateChatModelLists(models);
             _chatModelsLoaded = true;
         }
         catch (Exception ex)
         {
             _chatModelsLoaded = false;
-            ChatModelsStatus.Text = ex is HttpRequestException
+            ShowChatModelsStatus(ex is HttpRequestException
                 ? "Could not reach Ollama. Check the server URL and that Ollama is running."
-                : ex.Message;
+                : ex.Message);
         }
         finally
         {
@@ -2956,38 +3503,144 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PopulateChatModelLists(IReadOnlyList<string> models)
+    private void PopulateChatModelLists(IReadOnlyList<OllamaModelDescriptor> models)
     {
-        string? selectedChat = ChatModelBox.SelectedItem as string ?? _recentFiles.State.ChatModel;
+        string? selectedChat = ChatModelBox.SelectedItem as string
+            ?? SetChatModelCombo.SelectedItem as string
+            ?? _recentFiles.State.ChatModel;
         string? selectedEmbedding = ChatEmbeddingModelBox.SelectedItem as string
+            ?? SetChatEmbeddingCombo.SelectedItem as string
             ?? (!string.IsNullOrWhiteSpace(_recentFiles.State.ChatEmbeddingModel)
                 ? _recentFiles.State.ChatEmbeddingModel
                 : _recentFiles.State.EmbeddingModel);
+        string desiredDecision = _recentFiles.State.DecisionModelEnabled && !string.IsNullOrWhiteSpace(_recentFiles.State.ChatDecisionModel)
+            ? _recentFiles.State.ChatDecisionModel
+            : DecisionFilterOff;
+        bool decisionFallback = false;
 
-        var chatModels = models.Where(model => !LooksLikeEmbeddingModel(model)).ToList();
-        if (chatModels.Count == 0) chatModels = models.ToList();
-
-        ChatModelBox.ItemsSource = chatModels;
-        ChatEmbeddingModelBox.ItemsSource = models;
-
-        if (!string.IsNullOrWhiteSpace(selectedChat))
+        _suppressChatModelPresetApply = true;
+        try
         {
-            var match = chatModels.FirstOrDefault(model => string.Equals(model, selectedChat, StringComparison.OrdinalIgnoreCase));
-            if (match is not null) ChatModelBox.SelectedItem = match;
-        }
-        if (ChatModelBox.SelectedItem is null && chatModels.Count > 0) ChatModelBox.SelectedIndex = 0;
+            // Prefer Ollama's reported capabilities: decision-only and embedding models cannot
+            // answer chat requests, so name heuristics alone let broken choices into the picker.
+            bool hasCapabilities = models.Any(model => model.Capabilities.Count > 0);
+            List<string> chatModels;
+            List<string> embeddingModels;
+            List<string> decisionModels;
+            if (hasCapabilities)
+            {
+                chatModels = models.Where(model => model.HasCapability("completion")).Select(model => model.Name).ToList();
+                embeddingModels = models.Where(model => model.HasCapability("embedding")).Select(model => model.Name).ToList();
+                decisionModels = models.Where(model => model.HasCapability("decision")).Select(model => model.Name).ToList();
+            }
+            else
+            {
+                // Older Ollama servers do not report capabilities; keep the name-based fallback.
+                chatModels = models.Select(model => model.Name).Where(name => !LooksLikeEmbeddingModel(name) && !LooksLikeDecisionModel(name)).ToList();
+                embeddingModels = models.Select(model => model.Name).ToList();
+                decisionModels = models.Select(model => model.Name).Where(LooksLikeDecisionModel).ToList();
+                if (chatModels.Count == 0) chatModels = models.Select(model => model.Name).ToList();
+            }
 
-        if (!string.IsNullOrWhiteSpace(selectedEmbedding))
+            ChatModelBox.ItemsSource = chatModels;
+            SetChatModelCombo.ItemsSource = chatModels;
+            ChatEmbeddingModelBox.ItemsSource = embeddingModels;
+            SetChatEmbeddingCombo.ItemsSource = embeddingModels;
+            var decisionOptions = new List<string> { DecisionFilterOff };
+            decisionOptions.AddRange(decisionModels);
+            SetChatDecisionModelCombo.ItemsSource = decisionOptions;
+            ChatDecisionModelBox.ItemsSource = decisionOptions;
+
+            if (!string.IsNullOrWhiteSpace(selectedChat))
+            {
+                var match = chatModels.FirstOrDefault(model => string.Equals(model, selectedChat, StringComparison.OrdinalIgnoreCase));
+                if (match is not null)
+                {
+                    ChatModelBox.SelectedItem = match;
+                    SetChatModelCombo.SelectedItem = match;
+                }
+            }
+            if (ChatModelBox.SelectedItem is null && chatModels.Count > 0)
+            {
+                ChatModelBox.SelectedIndex = 0;
+                SetChatModelCombo.SelectedIndex = 0;
+            }
+
+            if (!string.IsNullOrWhiteSpace(selectedEmbedding))
+            {
+                var match = embeddingModels.FirstOrDefault(model => string.Equals(model, selectedEmbedding, StringComparison.OrdinalIgnoreCase));
+                if (match is not null)
+                {
+                    ChatEmbeddingModelBox.SelectedItem = match;
+                    SetChatEmbeddingCombo.SelectedItem = match;
+                }
+            }
+            if (ChatEmbeddingModelBox.SelectedItem is null && embeddingModels.Count > 0)
+            {
+                var fallback = embeddingModels.FirstOrDefault(LooksLikeEmbeddingModel) ?? embeddingModels[0];
+                ChatEmbeddingModelBox.SelectedItem = fallback;
+                SetChatEmbeddingCombo.SelectedItem = fallback;
+            }
+
+            var matchedDecision = decisionModels.FirstOrDefault(model =>
+                string.Equals(model, desiredDecision, StringComparison.OrdinalIgnoreCase));
+            if (matchedDecision is not null)
+            {
+                SelectDecisionModelOption(matchedDecision);
+            }
+            else
+            {
+                SelectDecisionModelOption(DecisionFilterOff);
+                decisionFallback = !string.Equals(desiredDecision, DecisionFilterOff, StringComparison.OrdinalIgnoreCase);
+            }
+
+            ShowChatModelsStatus(models.Count == 0
+                ? "No models found. Install one with ollama pull <model>."
+                : hasCapabilities && chatModels.Count == 0
+                    ? "No chat-capable models found. Install one with ollama pull <model>."
+                    : hasCapabilities && embeddingModels.Count == 0
+                        ? $"{chatModels.Count} chat model{(chatModels.Count == 1 ? string.Empty : "s")} available · no embedding model found. Install one with ollama pull <model>."
+                        : $"{chatModels.Count} chat model{(chatModels.Count == 1 ? string.Empty : "s")} available · {embeddingModels.Count} embedding model{(embeddingModels.Count == 1 ? string.Empty : "s")} · {decisionModels.Count} decision model{(decisionModels.Count == 1 ? string.Empty : "s")} · {models.Count} installed. Pick a chat model and an index model; decision relevance filtering is optional.");
+        }
+        finally
         {
-            var match = models.FirstOrDefault(model => string.Equals(model, selectedEmbedding, StringComparison.OrdinalIgnoreCase));
-            if (match is not null) ChatEmbeddingModelBox.SelectedItem = match;
+            _suppressChatModelPresetApply = false;
         }
-        if (ChatEmbeddingModelBox.SelectedItem is null && models.Count > 0)
-            ChatEmbeddingModelBox.SelectedItem = models.FirstOrDefault(LooksLikeEmbeddingModel) ?? models[0];
 
-        ChatModelsStatus.Text = models.Count == 0
-            ? "No models found. Install one with ollama pull <model>."
-            : $"{chatModels.Count} chat model{(chatModels.Count == 1 ? string.Empty : "s")} available · {models.Count} installed. Pick a chat model and an index model.";
+        // If the saved model is not installed and the picker fell back to another one, treat
+        // that fallback as the active selection and apply its preset.
+        bool chatFallback = false;
+        if (ChatModelBox.SelectedItem is string actualModel
+            && !string.Equals(actualModel, _recentFiles.State.ChatModel, StringComparison.OrdinalIgnoreCase))
+        {
+            _recentFiles.State.ChatModel = actualModel;
+            chatFallback = true;
+        }
+        bool embeddingFallback = false;
+        if (ChatEmbeddingModelBox.SelectedItem is string actualEmbedding
+            && !string.Equals(actualEmbedding, _recentFiles.State.ChatEmbeddingModel, StringComparison.OrdinalIgnoreCase))
+        {
+            _recentFiles.State.ChatEmbeddingModel = actualEmbedding;
+            embeddingFallback = true;
+        }
+
+        if (chatFallback)
+            ApplyChatSettings(ChatModelPresets.ForModel(_recentFiles.State.ChatModel));
+        else if (embeddingFallback)
+            _recentFiles.Save();
+
+        if (decisionFallback)
+        {
+            _recentFiles.State.DecisionModelEnabled = false;
+            _recentFiles.Save();
+        }
+    }
+
+    private static bool LooksLikeDecisionModel(string name)
+    {
+        string lower = name.ToLowerInvariant();
+        string baseName = lower.Contains(':') ? lower[..lower.IndexOf(':')] : lower;
+        return baseName is "nimble" or "tev1" or "clef" or "clef-flash";
     }
 
     private static bool LooksLikeEmbeddingModel(string name)
@@ -3046,6 +3699,38 @@ public partial class MainWindow : Window
             NavigatePdfToPage(pageIndex, immediate: false);
     }
 
+    private void ChatInspect_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ChatMessageItem message })
+            message.IsInspectionExpanded = !message.IsInspectionExpanded;
+        e.Handled = true;
+    }
+
+    private void ChatBubble_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: ChatMessageItem { HasInspection: true } message }) return;
+        if (e.OriginalSource is not DependencyObject origin ||
+            FindAncestor<TextBox>(origin) is not null ||
+            FindAncestor<Button>(origin) is not null ||
+            FindAncestor<ToggleButton>(origin) is not null ||
+            IsInsideNamedElement(origin, "InspectPanel"))
+            return;
+        message.IsInspectionExpanded = !message.IsInspectionExpanded;
+        e.Handled = true;
+    }
+
+    private static bool IsInsideNamedElement(DependencyObject? node, string name)
+    {
+        while (node is not null)
+        {
+            if (node is FrameworkElement element && element.Name == name) return true;
+            node = node is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(node)
+                : LogicalTreeHelper.GetParent(node);
+        }
+        return false;
+    }
+
     private void ShowChatSetupPanel()
     {
         ChatSetupPanel.Visibility = Visibility.Visible;
@@ -3055,29 +3740,29 @@ public partial class MainWindow : Window
     private bool TryValidateChatSettings(out string endpoint, out string chatModel, out string embeddingModel)
     {
         endpoint = ChatEndpointBox.Text.Trim();
-        chatModel = ChatModelBox.SelectedItem as string ?? _recentFiles.State.ChatModel;
-        embeddingModel = ChatEmbeddingModelBox.SelectedItem as string ?? _recentFiles.State.ChatEmbeddingModel;
+        chatModel = GetSelectedChatModel();
+        embeddingModel = GetSelectedChatEmbeddingModel();
 
         if (!HasActiveDocument)
         {
-            ChatModelsStatus.Text = "Open a PDF or Markdown file first.";
+            ShowChatModelsStatus("Open a PDF or Markdown file first.");
             return false;
         }
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out _))
         {
-            ChatModelsStatus.Text = "Enter a valid Ollama URL.";
+            ShowChatModelsStatus("Enter a valid Ollama URL.");
             ShowChatSetupPanel();
             return false;
         }
         if (string.IsNullOrWhiteSpace(chatModel))
         {
-            ChatModelsStatus.Text = "Choose a chat model, or click Load to fetch installed models.";
+            ShowChatModelsStatus("Choose a chat model, or click Load to fetch installed models.");
             ShowChatSetupPanel();
             return false;
         }
         if (string.IsNullOrWhiteSpace(embeddingModel))
         {
-            ChatModelsStatus.Text = "Choose an embedding model to index the document for retrieval.";
+            ShowChatModelsStatus("Choose an embedding model to index the document for retrieval.");
             ShowChatSetupPanel();
             return false;
         }
@@ -3094,16 +3779,41 @@ public partial class MainWindow : Window
 
         if (!TryValidateChatSettings(out string endpoint, out string chatModel, out string embeddingModel)) return;
 
+        // Sending without answering the inline scope prompt defaults to the entire PDF.
+        if (!_activeChatSession.ScopeChosen)
+        {
+            _activeChatSession.ScopeMode = ChatScopeMode.EntirePdf;
+            _activeChatSession.ScopeChosen = true;
+        }
+        PdfSection? scopedSection = null;
+        if (!_chatDocumentIsMarkdown && _activeChatSession.ScopeMode == ChatScopeMode.CurrentSection)
+        {
+            if (!TryGetCurrentPdfSection(out var currentSection))
+            {
+                ShowChatModelsStatus("No outlined section contains the current page. Choose Entire PDF in Scope or move into a section.");
+                ShowChatSetupPanel();
+                return;
+            }
+            scopedSection = currentSection;
+        }
+        string scopeLabel = scopedSection is not null
+            ? $"Current section: {scopedSection.Title} ({scopedSection.PageRangeLabel})"
+            : _chatDocumentIsMarkdown ? "Entire Markdown document" : "Entire PDF";
+        RefreshChatScopeUi(askIfNeeded: false);
+
         _recentFiles.State.OllamaEndpoint = endpoint;
         _recentFiles.State.ChatModel = chatModel;
         _recentFiles.State.ChatEmbeddingModel = embeddingModel;
         _recentFiles.Save();
         if (!string.Equals(OllamaEndpointBox.Text, endpoint, StringComparison.Ordinal)) OllamaEndpointBox.Text = endpoint;
 
+        var chatSettings = (_recentFiles.State.Chat ?? new ChatSettings()).Clone();
+        chatSettings.Normalize();
+
         // Snapshot prior turns before adding this question so the prompt does not duplicate it.
         var history = _activeChatSession.Messages
             .Where(message => !message.IsError && !message.IsStreaming && !string.IsNullOrWhiteSpace(message.Text))
-            .TakeLast(8)
+            .TakeLast(chatSettings.HistoryMessages)
             .Select(message => (message.IsUser, Text: message.Text))
             .ToList();
 
@@ -3134,6 +3844,8 @@ public partial class MainWindow : Window
             IDocumentTextSource source = _chatDocumentIsMarkdown && _currentMarkdownPath is not null
                 ? new MarkdownDocumentSource(_currentMarkdownPath, _currentMarkdownText)
                 : _engine;
+            if (scopedSection is not null)
+                source = new ScopedDocumentTextSource(source, scopedSection.StartPageIndex, scopedSection.EndPageIndex);
 
             var progress = new Progress<EmbeddingProgress>(update =>
             {
@@ -3149,19 +3861,112 @@ public partial class MainWindow : Window
                 }
             });
 
-            var passages = await _ollamaEmbeddings.RetrievePassagesAsync(
-                source, question, endpoint, embeddingModel, ChatPassagesToRetrieve, token, progress);
+            List<RetrievedPassage> retrieved = await _ollamaEmbeddings.RetrieveScoredPassagesAsync(
+                source, question, endpoint, embeddingModel, chatSettings.RetrievedPassages, token, progress);
             ChatIndexProgressPanel.Visibility = Visibility.Collapsed;
             token.ThrowIfCancellationRequested();
 
-            if (passages.Count == 0)
+            if (retrieved.Count == 0)
             {
                 assistant.Text = "I couldn't find any selectable text in this document to chat about. If this is a scanned PDF, try one with a text layer.";
                 return;
             }
 
+            string decisionModel = (_recentFiles.State.ChatDecisionModel ?? string.Empty).Trim();
+            bool decisionEnabled = _recentFiles.State.DecisionModelEnabled && decisionModel.Length > 0;
+            double threshold = Math.Clamp(
+                _recentFiles.State.DecisionRelevanceThreshold,
+                ChatModelPresets.MinDecisionRelevanceThreshold,
+                ChatModelPresets.MaxDecisionRelevanceThreshold);
+            IReadOnlyList<PassageRelevance>? decisionScores = null;
+            bool decisionApplied = false;
+            string? decisionError = null;
+            IReadOnlyList<RetrievedPassage> eligible = retrieved;
+            List<int> eligibleSourceIndices = Enumerable.Range(0, retrieved.Count).ToList();
+
+            if (decisionEnabled)
+            {
+                ChatIndexProgressPanel.Visibility = Visibility.Visible;
+                ChatIndexProgressTitle.Text = "Checking relevance";
+                ChatIndexProgressText.Text = $"Asking {decisionModel} which excerpts help answer your question…";
+                ChatIndexProgressBar.IsIndeterminate = true;
+                try
+                {
+                    var scores = await _ollamaDecision.ScoreRelevanceAsync(
+                        endpoint, decisionModel, question,
+                        retrieved.Select(item => item.Passage).ToList(), token);
+                    token.ThrowIfCancellationRequested();
+                    decisionScores = scores;
+                    decisionApplied = true;
+                    var kept = new List<RetrievedPassage>();
+                    var keptSourceIndices = new List<int>();
+                    for (int i = 0; i < retrieved.Count && i < scores.Count; i++)
+                    {
+                        if (scores[i].Relevance < threshold) continue;
+                        kept.Add(retrieved[i]);
+                        keptSourceIndices.Add(i);
+                    }
+                    if (kept.Count == 0)
+                    {
+                        ChatIndexProgressPanel.Visibility = Visibility.Collapsed;
+                        assistant.Inspection = BuildChatInspection(
+                            chatModel, embeddingModel, retrieved, decisionEnabled, decisionModel, threshold,
+                            decisionApplied, decisionScores, decisionError,
+                            new Dictionary<int, string>(), null, _chatDocumentIsMarkdown, history.Count, chatSettings, scopeLabel);
+                        assistant.Text =
+                            $"I couldn't find any excerpts that {decisionModel} judged relevant to this question " +
+                            $"at the current {threshold:0.00} threshold. Try rephrasing the question or lowering the " +
+                            "relevance threshold in Settings → Chat.";
+                        return;
+                    }
+                    eligible = kept;
+                    eligibleSourceIndices = keptSourceIndices;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Decision filtering is optional: if the model or server cannot score, keep the
+                    // retrieved excerpts so chat still answers instead of failing outright.
+                    decisionScores = null;
+                    decisionApplied = false;
+                    decisionError = ex.Message;
+                    eligible = retrieved;
+                    eligibleSourceIndices = Enumerable.Range(0, retrieved.Count).ToList();
+                }
+                ChatIndexProgressPanel.Visibility = Visibility.Collapsed;
+            }
+
+            string promptDocumentTitle = Path.GetFileNameWithoutExtension(_chatDocumentPath ?? "document");
+            if (scopedSection is not null)
+                promptDocumentTitle = $"{promptDocumentTitle} — {scopedSection.Title}";
+            var prompt = DocumentChatPromptBuilder.BuildWithSelection(
+                question, eligible.Select(item => item.Passage).ToList(), history,
+                promptDocumentTitle,
+                _chatDocumentIsMarkdown,
+                chatSettings.ContextChars,
+                chatSettings.ExtraInstructions,
+                chatSettings.PrefixExcerptTitles);
+
+            // Map prompt-included passages (indexed within the eligible list) back to the original
+            // retrieved order so rejected/over-budget chunks can still be inspected.
+            var sentTextByRetrievedIndex = new Dictionary<int, string>();
+            for (int i = 0; i < prompt.IncludedPassages.Count; i++)
+            {
+                int eligibleIndex = prompt.IncludedPassageIndices is { } indices && i < indices.Count ? indices[i] : i;
+                if (eligibleIndex < 0 || eligibleIndex >= eligibleSourceIndices.Count) continue;
+                sentTextByRetrievedIndex[eligibleSourceIndices[eligibleIndex]] = prompt.IncludedPassages[i].Text;
+            }
+
+            assistant.Inspection = BuildChatInspection(
+                chatModel, embeddingModel, retrieved, decisionEnabled, decisionModel, threshold,
+                decisionApplied, decisionScores, decisionError,
+                sentTextByRetrievedIndex, prompt, _chatDocumentIsMarkdown, history.Count, chatSettings, scopeLabel);
+
             var seenPages = new HashSet<int>();
-            foreach (var passage in passages)
+            foreach (var passage in prompt.IncludedPassages)
             {
                 if (!seenPages.Add(passage.PageIndex)) continue;
                 string label = _chatDocumentIsMarkdown ? "Document" : $"p. {passage.PageIndex + 1}";
@@ -3169,9 +3974,13 @@ public partial class MainWindow : Window
             }
             assistant.NotifySourcesChanged();
 
-            var messages = BuildChatPrompt(question, passages, history);
             assistant.Text = "Writing an answer…";
-            await foreach (string delta in _ollamaChat.StreamChatAsync(endpoint, chatModel, messages, token))
+            // Document Q&A wants the answer, not a visible reasoning trace: thinking adds many
+            // seconds before the first token and can consume the whole budget on smaller models.
+            await foreach (string delta in _ollamaChat.StreamChatAsync(
+                endpoint, chatModel, prompt.Messages, token,
+                think: chatSettings.ThinkingEnabled,
+                temperature: chatSettings.Temperature))
             {
                 answer.Append(delta);
                 assistant.Text = answer.ToString();
@@ -3211,46 +4020,75 @@ public partial class MainWindow : Window
         }
     }
 
-    private List<OllamaChatMessage> BuildChatPrompt(
-        string question,
-        IReadOnlyList<DocumentPassage> passages,
-        IReadOnlyList<(bool IsUser, string Text)> history)
+    private static ChatResponseInspection BuildChatInspection(
+        string chatModel,
+        string embeddingModel,
+        IReadOnlyList<RetrievedPassage> retrieved,
+        bool decisionEnabled,
+        string decisionModel,
+        double decisionThreshold,
+        bool decisionApplied,
+        IReadOnlyList<PassageRelevance>? decisionScores,
+        string? decisionError,
+        IReadOnlyDictionary<int, string> sentTextByRetrievedIndex,
+        DocumentChatPromptBuilder.ChatPromptResult? prompt,
+        bool isMarkdown,
+        int historyCount,
+        ChatSettings settings,
+        string scopeLabel)
     {
-        string title = Path.GetFileNameWithoutExtension(_chatDocumentPath ?? "document");
-        string citationInstruction = _chatDocumentIsMarkdown
-            ? "Mention the relevant section title when it helps."
-            : "Cite the page number in square brackets like [p. 3] after statements that rely on an excerpt.";
-
-        var messages = new List<OllamaChatMessage>
+        var chunks = new List<ChatContextChunk>(retrieved.Count);
+        for (int i = 0; i < retrieved.Count; i++)
         {
-            new("system",
-                $"You are Snappy, a friendly document assistant. Answer the user's questions about \"{title}\" using only the excerpts provided. " +
-                citationInstruction +
-                " If the excerpts do not contain the answer, say you could not find it in the document instead of guessing. " +
-                "Be concise, clear, and well organized; short paragraphs and bullet points are welcome.")
-        };
-
-        var context = new StringBuilder();
-        const int maxContextChars = 9000;
-        int remaining = maxContextChars;
-        for (int i = 0; i < passages.Count && remaining > 40; i++)
-        {
-            var passage = passages[i];
-            string text = passage.Text.Length <= remaining ? passage.Text : passage.Text[..remaining];
-            remaining -= text.Length;
-            if (_chatDocumentIsMarkdown) context.Append("[Excerpt ").Append(i + 1).Append("] ");
-            else context.Append("[Page ").Append(passage.PageIndex + 1).Append("] ");
-            if (!string.IsNullOrWhiteSpace(passage.Title)) context.Append(passage.Title).Append(" — ");
-            context.AppendLine(text);
-            context.AppendLine();
+            var item = retrieved[i];
+            double? relevance = decisionApplied && decisionScores is not null && i < decisionScores.Count
+                ? decisionScores[i].Relevance
+                : null;
+            bool? approved = relevance is double value ? value >= decisionThreshold : null;
+            bool sent = sentTextByRetrievedIndex.TryGetValue(i, out string? sentText);
+            chunks.Add(new ChatContextChunk
+            {
+                Order = i + 1,
+                PageIndex = item.Passage.PageIndex,
+                PageLabel = isMarkdown ? "Document" : $"p. {item.Passage.PageIndex + 1}",
+                Title = item.Passage.Title ?? string.Empty,
+                Text = item.Passage.Text,
+                SentText = sentText ?? string.Empty,
+                IncludedInPrompt = sent,
+                DenseSimilarity = item.DenseSimilarity,
+                DenseRank = item.DenseRank,
+                LexicalScore = item.LexicalScore,
+                LexicalRank = item.LexicalRank,
+                FusedScore = item.FusedScore,
+                DecisionRelevance = relevance,
+                DecisionApproved = approved,
+                DecisionThreshold = decisionEnabled ? decisionThreshold : null
+            });
         }
-        if (context.Length > 0)
-            messages.Add(new("system", "Document excerpts (ordered by relevance):\n\n" + context.ToString().TrimEnd()));
 
-        foreach (var turn in history)
-            messages.Add(new(turn.IsUser ? "user" : "assistant", turn.Text));
-        messages.Add(new("user", question));
-        return messages;
+        var promptMessages = prompt?.Messages
+            .Select(message => new ChatPromptMessageInfo(message.Role, message.Content))
+            .ToList() ?? new List<ChatPromptMessageInfo>();
+        int contextUsed = prompt?.IncludedPassages.Sum(passage => passage.Text.Length) ?? 0;
+        return new ChatResponseInspection
+        {
+            ChatModel = chatModel,
+            EmbeddingModel = embeddingModel,
+            RetrievedCount = retrieved.Count,
+            RequestedPassages = settings.RetrievedPassages,
+            SentCount = chunks.Count(chunk => chunk.IncludedInPrompt),
+            ContextUsedChars = contextUsed,
+            ContextBudgetChars = settings.ContextChars,
+            HistoryMessageCount = historyCount,
+            DecisionEnabled = decisionEnabled,
+            DecisionApplied = decisionApplied,
+            DecisionModel = decisionModel,
+            DecisionThreshold = decisionThreshold,
+            DecisionError = decisionError,
+            ScopeLabel = scopeLabel,
+            Chunks = chunks,
+            PromptMessages = promptMessages
+        };
     }
 
     private static string BuildPassageTooltip(DocumentPassage passage)
@@ -3300,7 +4138,10 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        bool typingInBox = Keyboard.FocusedElement is TextBox;
+        // A focused editable box owns single-key input. Read-only text boxes (the selectable chat
+        // transcript) still consume Ctrl+C / Ctrl+A, but Esc and reader shortcuts stay with the window.
+        bool focusedInTextBox = Keyboard.FocusedElement is TextBox;
+        bool typingInBox = Keyboard.FocusedElement is TextBox { IsReadOnly: false };
         var mods = Keyboard.Modifiers;
 
         // Like browsers: any keyboard input hands control back to the keyboard/normal UI.
@@ -3340,7 +4181,7 @@ public partial class MainWindow : Window
                 CloseSettingsPage_Click(this, new RoutedEventArgs());
                 e.Handled = true;
             }
-            else if (ChatPanel.Visibility == Visibility.Visible && Keyboard.FocusedElement is not TextBox)
+            else if (ChatPanel.Visibility == Visibility.Visible && !typingInBox)
             {
                 SetChatPanelVisible(false);
                 e.Handled = true;
@@ -3401,13 +4242,13 @@ public partial class MainWindow : Window
                         e.Handled = true;
                         return;
                     }
-                    if (!typingInBox && !_isMarkdownOpen && PdfCanvas.CopySelectionToClipboard())
+                    if (!focusedInTextBox && !_isMarkdownOpen && PdfCanvas.CopySelectionToClipboard())
                     {
                         e.Handled = true;
                     }
                     return;
                 case Key.A:
-                    if (!typingInBox && !_isMarkdownOpen)
+                    if (!focusedInTextBox && !_isMarkdownOpen)
                     {
                         PdfCanvas.SelectAllOnCurrentPage();
                         e.Handled = true;

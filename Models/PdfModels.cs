@@ -148,6 +148,16 @@ public sealed class ThumbnailItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
+/// <summary>A contiguous page range belonging to one outline entry (including its nested children).</summary>
+public sealed record PdfSection(string Title, int StartPageIndex, int EndPageIndex)
+{
+    public int PageCount => EndPageIndex - StartPageIndex + 1;
+
+    public string PageRangeLabel => StartPageIndex == EndPageIndex
+        ? $"page {StartPageIndex + 1}"
+        : $"pages {StartPageIndex + 1}–{EndPageIndex + 1}";
+}
+
 public sealed class RecentFileEntry
 {
     public string FilePath { get; set; } = string.Empty;
@@ -195,10 +205,17 @@ public sealed class ViewerState
 {
     public string OllamaEndpoint { get; set; } = "http://localhost:11434";
     public string EmbeddingModel { get; set; } = "";
-    public string ChatModel { get; set; } = "";
-    public string ChatEmbeddingModel { get; set; } = "";
+    public string ChatModel { get; set; } = ChatModelPresets.RecommendedChatModel;
+    public string ChatEmbeddingModel { get; set; } = ChatModelPresets.RecommendedEmbeddingModel;
+    // Optional decision-model relevance filter. Kept outside ChatSettings so switching chat
+    // models/presets does not silently disable the filter or reset the user's threshold.
+    public bool DecisionModelEnabled { get; set; }
+    public string ChatDecisionModel { get; set; } = "";
+    public double DecisionRelevanceThreshold { get; set; } = ChatModelPresets.DefaultDecisionRelevanceThreshold;
+    public ChatSettings Chat { get; set; } = new();
+    public int ChatSettingsVersion { get; set; } // 0 = legacy state saved before chat tuning existed; migrated on load
     public bool ChatPanelVisible { get; set; }
-    public double ChatPanelWidth { get; set; } = 380;
+    public double ChatPanelWidth { get; set; } = 420;
     public bool SemanticSearch { get; set; }
     public bool DarkReadingMode { get; set; }
     public DarkFilterSettings DarkFilter { get; set; } = DarkFilterSettings.PresetGraphite();

@@ -1251,16 +1251,17 @@
                         Visibility="Collapsed"
                         Background="{StaticResource PanelBgBrush}"
                         BorderBrush="#2E3138"
-                        BorderThickness="1,0,0,0">
+                        BorderThickness="1,0,0,0"
+                        SizeChanged="ChatPanel_SizeChanged">
                     <Border.Resources>
                         <Style x:Key="ChatSourceChipStyle" TargetType="Button">
                             <Setter Property="Background" Value="#2B3340" />
                             <Setter Property="Foreground" Value="#BFD3EC" />
                             <Setter Property="BorderBrush" Value="#3C4B5F" />
                             <Setter Property="BorderThickness" Value="1" />
-                            <Setter Property="Padding" Value="7,2" />
+                            <Setter Property="Padding" Value="8,3" />
                             <Setter Property="Margin" Value="0,0,5,4" />
-                            <Setter Property="FontSize" Value="10.5" />
+                            <Setter Property="FontSize" Value="{DynamicResource ChatMetaFontSize}" />
                             <Setter Property="Cursor" Value="Hand" />
                             <Setter Property="Template">
                                 <Setter.Value>
@@ -1284,13 +1285,51 @@
                             </Setter>
                         </Style>
                         <Style x:Key="ChatSuggestionStyle" TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
-                            <Setter Property="Padding" Value="9,5" />
-                            <Setter Property="FontSize" Value="11" />
+                            <Setter Property="Padding" Value="10,6" />
+                            <Setter Property="FontSize" Value="{DynamicResource ChatInspectFontSize}" />
                             <Setter Property="Margin" Value="0,0,6,6" />
+                        </Style>
+                        <!-- Read-only, chrome-free text box so transcript messages can be selected and copied like normal text. -->
+                        <Style x:Key="ChatMessageTextStyle" TargetType="TextBox">
+                            <Setter Property="IsReadOnly" Value="True" />
+                            <Setter Property="IsTabStop" Value="False" />
+                            <Setter Property="Cursor" Value="IBeam" />
+                            <Setter Property="Background" Value="Transparent" />
+                            <Setter Property="BorderThickness" Value="0" />
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="MinWidth" Value="0" />
+                            <Setter Property="MinHeight" Value="0" />
+                            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                            <Setter Property="CaretBrush" Value="{StaticResource TextPrimaryBrush}" />
+                            <Setter Property="SelectionBrush" Value="#5B82B3" />
+                            <Setter Property="SelectionOpacity" Value="0.6" />
+                            <Setter Property="FontSize" Value="{DynamicResource ChatMessageFontSize}" />
+                            <Setter Property="TextWrapping" Value="Wrap" />
+                            <Setter Property="AcceptsReturn" Value="True" />
+                            <Setter Property="TextBlock.LineHeight" Value="{DynamicResource ChatMessageLineHeight}" />
+                            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="TextBox">
+                                        <ScrollViewer x:Name="PART_ContentHost"
+                                                      Background="Transparent"
+                                                      Focusable="False"
+                                                      HorizontalScrollBarVisibility="Disabled"
+                                                      VerticalScrollBarVisibility="Disabled" />
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                        <!-- Compact selectable text inside the response inspector. -->
+                        <Style x:Key="ChatInspectTextStyle" TargetType="TextBox" BasedOn="{StaticResource ChatMessageTextStyle}">
+                            <Setter Property="FontSize" Value="{DynamicResource ChatInspectFontSize}" />
+                            <Setter Property="Foreground" Value="#C8D0DC" />
+                            <Setter Property="TextBlock.LineHeight" Value="{DynamicResource ChatInspectLineHeight}" />
                         </Style>
                     </Border.Resources>
                     <Grid>
                         <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
@@ -1349,21 +1388,53 @@
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
                                     <TextBlock Grid.Row="0" Grid.Column="0" Text="Server" Foreground="{StaticResource TextMutedBrush}" FontSize="11" VerticalAlignment="Center" />
                                     <TextBox x:Name="ChatEndpointBox" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource ChromeInputStyle}" Height="26" Padding="7,2" FontSize="11.5" Text="http://localhost:11434" ToolTip="Ollama server URL" />
                                     <TextBlock Grid.Row="1" Grid.Column="0" Text="Chat" Foreground="{StaticResource TextMutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,6,0,0" />
-                                    <ComboBox x:Name="ChatModelBox" Grid.Row="1" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" Height="26" Margin="0,6,6,0" ToolTip="Choose an installed Ollama chat model" />
+                                    <ComboBox x:Name="ChatModelBox" Grid.Row="1" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" Height="26" Margin="0,6,6,0" ToolTip="Choose an installed Ollama chat model" SelectionChanged="ChatModelBox_SelectionChanged" />
                                     <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource PresetButtonStyle}" Height="26" Padding="9,1" Margin="0,6,0,0" FontSize="11" Content="Load" Click="LoadChatModels_Click" ToolTip="Load installed models from Ollama" />
                                     <TextBlock Grid.Row="2" Grid.Column="0" Text="Index" Foreground="{StaticResource TextMutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,6,0,0" ToolTip="Embedding model used to index this document for retrieval" />
-                                    <ComboBox x:Name="ChatEmbeddingModelBox" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" Height="26" Margin="0,6,0,0" ToolTip="Choose an installed Ollama embedding model" />
+                                    <ComboBox x:Name="ChatEmbeddingModelBox" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" Height="26" Margin="0,6,0,0" ToolTip="Choose an installed Ollama embedding model" SelectionChanged="ChatEmbeddingModelBox_SelectionChanged" />
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="Filter" Foreground="{StaticResource TextMutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,6,0,0" ToolTip="Optional decision model that filters irrelevant excerpts. Choose Off to disable." />
+                                    <ComboBox x:Name="ChatDecisionModelBox" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" Height="26" Margin="0,6,0,0" ToolTip="Optional decision model that filters irrelevant excerpts (Off disables)" SelectionChanged="ChatDecisionModelBox_SelectionChanged" />
+                                    <Grid x:Name="ChatScopeRow" Grid.Row="4" Grid.ColumnSpan="3" Margin="0,6,0,0" Visibility="Collapsed">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="46" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Scope" Foreground="{StaticResource TextMutedBrush}" FontSize="11" VerticalAlignment="Center" ToolTip="Whether chat considers the entire PDF or only the outline section you are reading" />
+                                        <ComboBox x:Name="ChatScopeBox" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" Height="26" ToolTip="Whether chat considers the entire PDF or only the section you are reading" SelectionChanged="ChatScopeBox_SelectionChanged" />
+                                    </Grid>
                                 </Grid>
-                                <TextBlock x:Name="ChatModelsStatus" Text="Load models from Ollama, then choose a chat model." Foreground="{StaticResource TextMutedBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,7,0,0" />
+                                <TextBlock x:Name="ChatPresetSummaryText" Text="Preset: Standard benchmark default" Foreground="#AEB6C4" FontSize="10" TextWrapping="Wrap" Margin="0,7,0,0" />
+                                <Grid Margin="0,3,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="ChatModelsStatus" Grid.Column="0" Text="Load models from Ollama, then choose a chat model." Foreground="{StaticResource TextMutedBrush}" FontSize="10" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    <Button Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Chat settings…" FontSize="10.5" Padding="5,1" Margin="4,0,0,0" VerticalAlignment="Top" Click="OpenChatSettingsTab_Click" ToolTip="Open Settings → Chat" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Scope prompt for outlined PDFs -->
+                        <Border x:Name="ChatScopePrompt" Grid.Row="2" Visibility="Collapsed" Background="#232F3D" BorderBrush="#344B66" BorderThickness="0,0,0,1" Padding="12,10,12,10">
+                            <StackPanel>
+                                <TextBlock Text="Which part of this PDF should chat consider?" Foreground="#E7EBF2" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock x:Name="ChatScopePromptHint" Foreground="#AEB6C4" FontSize="10.5" TextWrapping="Wrap" LineHeight="15" Margin="0,3,0,0" />
+                                <WrapPanel Margin="0,8,0,0">
+                                    <Button x:Name="ChatScopeWholeButton" Style="{StaticResource PresetButtonStyle}" Padding="10,4" FontSize="11" Margin="0,0,6,0" Content="Entire PDF" Click="ChatScopeWholeButton_Click" />
+                                    <Button x:Name="ChatScopeSectionButton" Style="{StaticResource PresetButtonStyle}" Padding="10,4" FontSize="11" Content="Current section" Click="ChatScopeSectionButton_Click" />
+                                </WrapPanel>
                             </StackPanel>
                         </Border>
 
                         <!-- Transcript -->
-                        <Grid Grid.Row="2">
+                        <Grid Grid.Row="3">
                             <ListBox x:Name="ChatMessagesList"
                                      Background="Transparent"
                                      BorderThickness="0"
@@ -1390,16 +1461,33 @@
                                     <DataTemplate>
                                         <Grid Margin="2,3">
                                             <Border x:Name="Bubble"
-                                                    MaxWidth="292"
+                                                    MaxWidth="{DynamicResource ChatBubbleMaxWidth}"
                                                     HorizontalAlignment="Left"
                                                     Background="#24272C"
                                                     BorderBrush="#333841"
                                                     BorderThickness="1"
                                                     CornerRadius="10"
-                                                    Padding="10,8">
+                                                    Padding="11,9"
+                                                    MouseLeftButtonUp="ChatBubble_MouseLeftButtonUp">
                                                 <StackPanel>
-                                                    <TextBlock Text="{Binding RoleLabel}" Foreground="{StaticResource TextMutedBrush}" FontSize="9.5" FontWeight="SemiBold" Margin="0,0,0,3" />
-                                                    <TextBlock Text="{Binding DisplayText}" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" TextWrapping="Wrap" LineHeight="18" />
+                                                    <Grid Margin="0,0,0,4">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="{Binding RoleLabel}" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatMetaFontSize}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                        <Button Grid.Column="1"
+                                                                Style="{StaticResource LinkButtonStyle}"
+                                                                Content="{Binding InspectLabel}"
+                                                                FontSize="{DynamicResource ChatMetaFontSize}"
+                                                                Padding="4,0"
+                                                                Margin="0,-2,-2,0"
+                                                                ToolTip="Show the chunks, retrieval scores, decision-model verdict, and full prompt behind this answer"
+                                                                Click="ChatInspect_Click"
+                                                                Visibility="{Binding HasInspection, Converter={StaticResource BoolToVis}}" />
+                                                    </Grid>
+                                                    <TextBox Style="{StaticResource ChatMessageTextStyle}"
+                                                             Text="{Binding DisplayText, Mode=OneWay}" />
                                                     <ProgressBar Height="2" IsIndeterminate="True" Margin="0,6,0,0" Foreground="{StaticResource AccentBrush}" Background="#3A3F48" BorderThickness="0"
                                                                  Visibility="{Binding IsStreaming, Converter={StaticResource BoolToVis}}" />
                                                     <ItemsControl ItemsSource="{Binding Sources}" Margin="0,6,0,0"
@@ -1425,6 +1513,103 @@
                                                             </DataTemplate>
                                                         </ItemsControl.ItemTemplate>
                                                     </ItemsControl>
+
+                                                    <!-- Response inspector: chunks, retrieval scores, decision verdicts, and full prompt -->
+                                                    <Border x:Name="InspectPanel"
+                                                            Margin="0,7,0,0"
+                                                            Padding="8,7"
+                                                            CornerRadius="7"
+                                                            Background="#1C1F24"
+                                                            BorderBrush="#3A4250"
+                                                            BorderThickness="1"
+                                                            Visibility="{Binding IsInspectionExpanded, Converter={StaticResource BoolToVis}}">
+                                                        <StackPanel>
+                                                            <TextBlock Text="What went into this answer" Foreground="#E7EBF2" FontSize="{DynamicResource ChatInspectHeadingFontSize}" FontWeight="SemiBold" />
+                                                            <TextBlock Text="{Binding Inspection.ModelSummary}" Foreground="#AEB6C4" FontSize="{DynamicResource ChatMetaFontSize}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                                            <TextBlock Text="{Binding Inspection.ScopeSummary}" Foreground="#AEB6C4" FontSize="{DynamicResource ChatMetaFontSize}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                                            <TextBlock Text="{Binding Inspection.DecisionSummary}" Foreground="#AEB6C4" FontSize="{DynamicResource ChatMetaFontSize}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                                            <TextBlock Text="{Binding Inspection.BudgetSummary}" Foreground="#AEB6C4" FontSize="{DynamicResource ChatMetaFontSize}" TextWrapping="Wrap" Margin="0,2,0,0" />
+
+                                                            <Border Height="1" Background="#343B47" Margin="0,7,0,6" />
+
+                                                            <ItemsControl ItemsSource="{Binding Inspection.Chunks}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Border x:Name="ChunkCard"
+                                                                                Background="#24282E"
+                                                                                BorderBrush="#343C48"
+                                                                                BorderThickness="1"
+                                                                                CornerRadius="6"
+                                                                                Padding="7,6"
+                                                                                Margin="0,0,0,6">
+                                                                            <StackPanel>
+                                                                                <Grid>
+                                                                                    <Grid.ColumnDefinitions>
+                                                                                        <ColumnDefinition Width="*" />
+                                                                                        <ColumnDefinition Width="Auto" />
+                                                                                    </Grid.ColumnDefinitions>
+                                                                                    <TextBlock Grid.Column="0"
+                                                                                               Text="{Binding Heading}"
+                                                                                               Foreground="#DCE3EE"
+                                                                                               FontSize="{DynamicResource ChatInspectHeadingFontSize}"
+                                                                                               FontWeight="SemiBold"
+                                                                                               TextTrimming="CharacterEllipsis"
+                                                                                               VerticalAlignment="Center" />
+                                                                                    <Border x:Name="ChunkBadge" Grid.Column="1" CornerRadius="4" Padding="6,2" Margin="6,0,0,0" Background="#22382B" VerticalAlignment="Center">
+                                                                                        <TextBlock x:Name="ChunkBadgeText" Text="{Binding BadgeLabel}" Foreground="#93DCA9" FontSize="{DynamicResource ChatMetaFontSize}" FontWeight="SemiBold" />
+                                                                                    </Border>
+                                                                                </Grid>
+                                                                                <TextBlock Text="{Binding RetrievalScores}" Foreground="#9AA3B2" FontSize="{DynamicResource ChatMetaFontSize}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                                                                <TextBlock Text="{Binding DecisionStatus}" Foreground="#9AA3B2" FontSize="{DynamicResource ChatMetaFontSize}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                                                                <TextBlock Text="{Binding InclusionStatus}" Foreground="#9AA3B2" FontSize="{DynamicResource ChatMetaFontSize}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                                                                <TextBlock Text="{Binding TextLabel}" Foreground="#AEB6C4" FontSize="{DynamicResource ChatMetaFontSize}" FontWeight="SemiBold" Margin="0,6,0,2" />
+                                                                                <TextBox Style="{StaticResource ChatInspectTextStyle}" Text="{Binding DisplayText, Mode=OneWay}" />
+                                                                            </StackPanel>
+                                                                        </Border>
+                                                                        <DataTemplate.Triggers>
+                                                                            <DataTrigger Binding="{Binding StatusKind}" Value="Truncated">
+                                                                                <Setter TargetName="ChunkBadge" Property="Background" Value="#3A3220" />
+                                                                                <Setter TargetName="ChunkBadgeText" Property="Foreground" Value="#E7C46F" />
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding StatusKind}" Value="Rejected">
+                                                                                <Setter TargetName="ChunkCard" Property="BorderBrush" Value="#5C3636" />
+                                                                                <Setter TargetName="ChunkBadge" Property="Background" Value="#3D2626" />
+                                                                                <Setter TargetName="ChunkBadgeText" Property="Foreground" Value="#EA9A9A" />
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding StatusKind}" Value="OverBudget">
+                                                                                <Setter TargetName="ChunkCard" Property="BorderBrush" Value="#4B4534" />
+                                                                                <Setter TargetName="ChunkBadge" Property="Background" Value="#343026" />
+                                                                                <Setter TargetName="ChunkBadgeText" Property="Foreground" Value="#D5C38D" />
+                                                                            </DataTrigger>
+                                                                        </DataTemplate.Triggers>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                            <TextBlock Text="No retrieved chunks were available for this answer."
+                                                                       Foreground="#9AA3B2" FontSize="{DynamicResource ChatMetaFontSize}" TextWrapping="Wrap"
+                                                                       Visibility="{Binding Inspection.HasNoChunks, Converter={StaticResource BoolToVis}}" />
+
+                                                            <ToggleButton Style="{StaticResource DisclosureToggleStyle}"
+                                                                          Content="{Binding Inspection.PromptToggleLabel}"
+                                                                          IsChecked="{Binding IsPromptExpanded, Mode=TwoWay}"
+                                                                          FontSize="{DynamicResource ChatMetaFontSize}"
+                                                                          Margin="0,2,0,0" />
+                                                            <ItemsControl ItemsSource="{Binding Inspection.PromptMessages}"
+                                                                          Margin="0,4,0,0"
+                                                                          Visibility="{Binding IsPromptExpanded, Converter={StaticResource BoolToVis}}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Border Background="#22262C" BorderBrush="#343B47" BorderThickness="1" CornerRadius="5" Padding="7,5" Margin="0,0,0,5">
+                                                                            <StackPanel>
+                                                                                <TextBlock Text="{Binding Header}" Foreground="#AEB6C4" FontSize="{DynamicResource ChatMetaFontSize}" FontWeight="SemiBold" Margin="0,0,0,3" />
+                                                                                <TextBox Style="{StaticResource ChatInspectTextStyle}" Text="{Binding Content, Mode=OneWay}" />
+                                                                            </StackPanel>
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                        </StackPanel>
+                                                    </Border>
                                                 </StackPanel>
                                             </Border>
                                         </Grid>
@@ -1443,12 +1628,12 @@
                                 </ListBox.ItemTemplate>
                             </ListBox>
 
-                            <StackPanel x:Name="ChatEmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="22,0" MaxWidth="300">
+                            <StackPanel x:Name="ChatEmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="22,0" MaxWidth="340">
                                 <Border Width="46" Height="46" CornerRadius="13" Background="#2B3544" HorizontalAlignment="Center" Margin="0,0,0,12">
                                     <TextBlock Text="✦" Foreground="{StaticResource AccentBrush}" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock x:Name="ChatEmptyTitle" Text="Ask this document anything" Foreground="{StaticResource TextPrimaryBrush}" FontSize="15.5" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
-                                <TextBlock x:Name="ChatEmptySubtitle" Text="Answers are grounded in the document's text using local Ollama embeddings. Nothing leaves your machine." Foreground="{StaticResource TextMutedBrush}" FontSize="11.5" TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,0" LineHeight="16" />
+                                <TextBlock x:Name="ChatEmptyTitle" Text="Ask this document anything" Foreground="{StaticResource TextPrimaryBrush}" FontSize="16" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
+                                <TextBlock x:Name="ChatEmptySubtitle" Text="Answers are grounded in the document's text using local Ollama embeddings. Nothing leaves your machine." Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatInspectFontSize}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,0" LineHeight="{DynamicResource ChatInspectLineHeight}" />
                                 <WrapPanel HorizontalAlignment="Center" Margin="0,16,0,0">
                                     <Button Style="{StaticResource ChatSuggestionStyle}" Content="Summarize this document" Tag="Summarize this document." Click="ChatSuggestion_Click" />
                                     <Button Style="{StaticResource ChatSuggestionStyle}" Content="Key takeaways" Tag="What are the key takeaways?" Click="ChatSuggestion_Click" />
@@ -1458,16 +1643,16 @@
                         </Grid>
 
                         <!-- Embedding/index progress -->
-                        <Border x:Name="ChatIndexProgressPanel" Grid.Row="3" Visibility="Collapsed" Margin="10,0,10,8" Padding="10,8" CornerRadius="7" Background="#292D35" BorderBrush="#3A414D" BorderThickness="1">
+                        <Border x:Name="ChatIndexProgressPanel" Grid.Row="4" Visibility="Collapsed" Margin="10,0,10,8" Padding="10,8" CornerRadius="7" Background="#292D35" BorderBrush="#3A414D" BorderThickness="1">
                             <StackPanel>
-                                <TextBlock x:Name="ChatIndexProgressTitle" Text="Mapping your document" Foreground="#E7EBF2" FontSize="11.5" FontWeight="SemiBold" />
-                                <TextBlock x:Name="ChatIndexProgressText" Text="Turning pages into little meaning-maps…" Foreground="#AEB6C4" FontSize="10" Margin="0,2,0,5" TextWrapping="Wrap" />
+                                <TextBlock x:Name="ChatIndexProgressTitle" Text="Mapping your document" Foreground="#E7EBF2" FontSize="{DynamicResource ChatInspectHeadingFontSize}" FontWeight="SemiBold" />
+                                <TextBlock x:Name="ChatIndexProgressText" Text="Turning pages into little meaning-maps…" Foreground="#AEB6C4" FontSize="{DynamicResource ChatMetaFontSize}" Margin="0,2,0,5" TextWrapping="Wrap" />
                                 <ProgressBar x:Name="ChatIndexProgressBar" Height="3" Minimum="0" Maximum="1" Value="0" IsIndeterminate="True" Foreground="#8EB8F2" Background="#424854" BorderThickness="0" />
                             </StackPanel>
                         </Border>
 
                         <!-- Composer -->
-                        <Border Grid.Row="4" Padding="10,8,10,9" BorderBrush="#2C2F36" BorderThickness="0,1,0,0">
+                        <Border Grid.Row="5" Padding="10,8,10,9" BorderBrush="#2C2F36" BorderThickness="0,1,0,0">
                             <StackPanel>
                                 <Border Background="#24272C" BorderBrush="#383D46" BorderThickness="1" CornerRadius="9" Padding="4">
                                     <Grid>
@@ -1482,16 +1667,16 @@
                                                      Foreground="{StaticResource TextPrimaryBrush}"
                                                      CaretBrush="{StaticResource TextPrimaryBrush}"
                                                      SelectionBrush="#4A6A92"
-                                                     FontSize="12.5"
+                                                     FontSize="{DynamicResource ChatInputFontSize}"
                                                      TextWrapping="Wrap"
                                                      AcceptsReturn="True"
-                                                     MaxHeight="110"
+                                                     MaxHeight="140"
                                                      MinHeight="38"
                                                      Padding="6,7"
                                                      VerticalContentAlignment="Top"
                                                      TextChanged="ChatInput_TextChanged"
                                                      PreviewKeyDown="ChatInputBox_PreviewKeyDown" />
-                                            <TextBlock x:Name="ChatPlaceholderText" Text="Ask a question about this document…" Foreground="{StaticResource TextMutedBrush}" FontSize="12.5" Margin="8,8,0,0" VerticalAlignment="Top" IsHitTestVisible="False" />
+                                            <TextBlock x:Name="ChatPlaceholderText" Text="Ask a question about this document…" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatInputFontSize}" Margin="8,8,0,0" VerticalAlignment="Top" IsHitTestVisible="False" />
                                         </Grid>
                                         <Button x:Name="ChatSendButton" Grid.Column="1" Style="{StaticResource PrimaryPillButtonStyle}" Width="34" Height="34" Padding="0" Margin="4,0,0,0" VerticalAlignment="Bottom" ToolTip="Send (Enter)" Click="SendChat_Click">
                                             <Path Data="M8,13 V3 M3.5,7.5 L8,3 L12.5,7.5"
@@ -1502,8 +1687,8 @@
                                     </Grid>
                                 </Border>
                                 <Grid Margin="2,6,2,0">
-                                    <TextBlock x:Name="ChatComposerHint" Text="Enter to send · Shift+Enter for a new line" Foreground="{StaticResource TextMutedBrush}" FontSize="10" VerticalAlignment="Center" />
-                                    <Button x:Name="ChatStopButton" HorizontalAlignment="Right" Style="{StaticResource PresetButtonStyle}" Padding="9,2" FontSize="10.5" Content="Stop" Visibility="Collapsed" Click="StopChat_Click" />
+                                    <TextBlock x:Name="ChatComposerHint" Text="Enter to send · Shift+Enter for a new line" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatMetaFontSize}" VerticalAlignment="Center" />
+                                    <Button x:Name="ChatStopButton" HorizontalAlignment="Right" Style="{StaticResource PresetButtonStyle}" Padding="9,2" FontSize="{DynamicResource ChatMetaFontSize}" Content="Stop" Visibility="Collapsed" Click="StopChat_Click" />
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -1557,7 +1742,7 @@
                                            Foreground="{StaticResource TextPrimaryBrush}"
                                            FontSize="19"
                                            FontWeight="SemiBold" />
-                                <TextBlock Text="Reading, navigation, Markdown styling, and advanced tuning. Changes apply live."
+                                <TextBlock Text="Reading, navigation, Markdown styling, chat tuning, and advanced controls. Changes apply live."
                                            Foreground="{StaticResource TextMutedBrush}"
                                            FontSize="11.5"
                                            TextWrapping="Wrap"
@@ -1597,6 +1782,11 @@
                                 <RadioButton x:Name="SettingsTabMarkdown"
                                              Style="{StaticResource SettingsNavStyle}"
                                              Content="Markdown"
+                                             GroupName="SettingsTab"
+                                             Checked="SettingsTab_Checked" />
+                                <RadioButton x:Name="SettingsTabChat"
+                                             Style="{StaticResource SettingsNavStyle}"
+                                             Content="Chat"
                                              GroupName="SettingsTab"
                                              Checked="SettingsTab_Checked" />
                                 <RadioButton x:Name="SettingsTabAdvanced"
@@ -2189,6 +2379,286 @@
                                             <CheckBox x:Name="SetMdCenterCheck" Style="{StaticResource SettingsCheckBoxStyle}"
                                                       Content="Center reading column"
                                                       Click="MdCenterCheck_Click" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- ============ CHAT ============ -->
+                                <StackPanel x:Name="SettingsPanelChat" Visibility="Collapsed">
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Model &amp; preset" Style="{StaticResource SettingsCardTitleStyle}" />
+                                                <Button x:Name="ResetChatButton" Grid.Column="1" Style="{StaticResource LinkButtonStyle}"
+                                                        Content="Return to Chat defaults" Tag="Chat" Click="ResetSection_Click"
+                                                        ToolTip="Restore the benchmarked chat defaults (thinking off, temperature 0.8, 6 excerpts, 9,000-char context, 8 history messages, no extra instructions)" />
+                                            </Grid>
+                                            <Grid Margin="0,0,0,6">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="78" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Chat model" Style="{StaticResource SettingsLabelStyle}" VerticalAlignment="Center" />
+                                                <ComboBox x:Name="SetChatModelCombo" Grid.Row="0" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" Height="28" Margin="0,0,6,0"
+                                                          SelectionChanged="SetChatModelCombo_SelectionChanged"
+                                                          ToolTip="Choose an installed Ollama chat model" />
+                                                <Button Grid.Row="0" Grid.Column="2" Style="{StaticResource PresetButtonStyle}" Height="28" Padding="10,1" FontSize="11"
+                                                        Content="Load" Click="LoadChatModels_Click" ToolTip="Load installed models from Ollama" />
+                                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Index model" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" VerticalAlignment="Center" />
+                                                <ComboBox x:Name="SetChatEmbeddingCombo" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" Height="28" Margin="0,6,0,0"
+                                                          SelectionChanged="SetChatEmbeddingCombo_SelectionChanged"
+                                                          ToolTip="Embedding model used to index documents for retrieval" />
+                                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Decision filter" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" VerticalAlignment="Center" />
+                                                <ComboBox x:Name="SetChatDecisionModelCombo" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" Height="28" Margin="0,6,0,0"
+                                                          SelectionChanged="ChatDecisionModelCombo_SelectionChanged"
+                                                          ToolTip="Optional decision model that scores excerpt relevance before chat answers. Choose Off to disable." />
+                                            </Grid>
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,8"
+                                                       Text="Decision filter (optional): choose an Ollama decision model to judge whether each retrieved excerpt helps answer your question. Requires Ollama 0.35+ and a model such as nimble, tev1, clef, or clef-flash (ollama pull nimble). If scoring fails, chat falls back to unfiltered excerpts." />
+                                            <TextBlock x:Name="SetChatModelsStatus" Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,8"
+                                                       Text="Load models from Ollama, then choose a chat model." />
+
+                                            <Border Background="#22252B" BorderBrush="#343943" BorderThickness="1" CornerRadius="7" Padding="10,8" Margin="0,0,0,8">
+                                                <StackPanel>
+                                                    <TextBlock x:Name="SetChatPresetSummary" Text="Active preset: Standard benchmark default" Foreground="#E7EBF2" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                    <TextBlock x:Name="SetChatPresetHint" Style="{StaticResource SettingsHintStyle}" Margin="0,4,0,0"
+                                                               Text="thinking off, temperature 0.8, 6 excerpts, 9,000-char context budget, and 8 history messages — the measured production configuration." />
+                                                </StackPanel>
+                                            </Border>
+                                            <Button x:Name="SetChatApplyPresetButton" Style="{StaticResource PresetButtonStyle}" HorizontalAlignment="Left"
+                                                    Content="Apply recommended settings for this model" Padding="11,5" FontSize="11.5"
+                                                    Click="ApplyChatModelPreset_Click" ToolTip="Reapply this model's preset (overwrites manual tweaks)" />
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,6,0,0"
+                                                       Text="Picking a chat model here or in the chat panel applies its preset automatically. Manual tweaks below are saved and stay active until you switch models or reset. The index model is used to embed the document for retrieval." />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <TextBlock Text="Answer style &amp; reasoning" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,8" />
+                                            <CheckBox x:Name="SetChatThinkingCheck" Style="{StaticResource SettingsCheckBoxStyle}"
+                                                      Content="Enable model thinking"
+                                                      Click="ChatSettingsCheck_Click" />
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,3,0,12"
+                                                       Text="Off is the benchmarked default. Thinking traces add many seconds before the first token and can consume the whole output budget on small models, sometimes leaving an empty answer." />
+
+                                            <Grid Margin="0,0,0,2">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Temperature" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetChatTempVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}" Width="86"
+                                                             Tag="{Binding ElementName=SetChatTempSlider}" Text="0.80"
+                                                             ToolTip="Type a value and press Enter (0.00–1.50)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetChatTempReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetChatTempSlider}" ToolTip="Reset to default (0.80)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Higher values vary the wording more; lower values keep answers steadier (0.00–1.50). The benchmark used Ollama's 0.8 default." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetChatTempSlider" Style="{StaticResource ModernSliderStyle}" Tag="0.8"
+                                                            Minimum="0" Maximum="1.5"
+                                                            ValueChanged="ChatSlider_ValueChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="8*" />
+                                                            <ColumnDefinition Width="7*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <TextBlock Text="Retrieval &amp; history" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,8" />
+
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Excerpts to retrieve" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetChatPassagesVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}" Width="86"
+                                                             Tag="{Binding ElementName=SetChatPassagesSlider}" Text="6 excerpts"
+                                                             ToolTip="Type a value and press Enter (1–12)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetChatPassagesReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetChatPassagesSlider}" ToolTip="Reset to default (6 excerpts)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Most relevant passages fetched for each question before the context budget is applied (1–12). The baseline benchmark used 6." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetChatPassagesSlider" Style="{StaticResource ModernSliderStyle}" Tag="6"
+                                                            Minimum="1" Maximum="12" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                            ValueChanged="ChatSlider_ValueChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="5*" />
+                                                            <ColumnDefinition Width="6*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Context budget" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetChatContextVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}" Width="86"
+                                                             Tag="{Binding ElementName=SetChatContextSlider}" Text="9000 chars"
+                                                             ToolTip="Type a value and press Enter (2000–16000 chars)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetChatContextReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetChatContextSlider}" ToolTip="Reset to default (9000 chars)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Maximum characters of retrieved excerpts sent to the model (2,000–16,000). The baseline benchmark used 9,000." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetChatContextSlider" Style="{StaticResource ModernSliderStyle}" Tag="9000"
+                                                            Minimum="2000" Maximum="16000" TickFrequency="500" IsSnapToTickEnabled="True"
+                                                            ValueChanged="ChatSlider_ValueChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="1*" />
+                                                            <ColumnDefinition Width="1*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+
+                                            <Grid Margin="0,0,0,2">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Conversation history" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetChatHistoryVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}" Width="86"
+                                                             Tag="{Binding ElementName=SetChatHistorySlider}" Text="8 messages"
+                                                             ToolTip="Type a value and press Enter (0–16)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetChatHistoryReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetChatHistorySlider}" ToolTip="Reset to default (8 messages)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="Recent user/assistant messages included for follow-up questions (0–16). The baseline benchmark used 8." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetChatHistorySlider" Style="{StaticResource ModernSliderStyle}" Tag="8"
+                                                            Minimum="0" Maximum="16" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                            ValueChanged="ChatSlider_ValueChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="1*" />
+                                                            <ColumnDefinition Width="1*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+
+                                            <CheckBox x:Name="SetChatExcerptTitleCheck" Style="{StaticResource SettingsCheckBoxStyle}"
+                                                      Content="Prefix excerpts with document/section titles"
+                                                      Click="ChatSettingsCheck_Click" />
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,3,0,0"
+                                                       Text="Off by default: excerpts are sent to the chat model as plain passage text. Turn on to prepend the document and section heading to each excerpt." />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <TextBlock Text="Relevance filter threshold" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,8" />
+                                            <Grid Margin="0,0,0,2">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Relevance threshold" Style="{StaticResource SettingsLabelStyle}" />
+                                                    <TextBox x:Name="SetChatDecisionThresholdVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}" Width="86"
+                                                             Tag="{Binding ElementName=SetChatDecisionThresholdSlider}" Text="0.50"
+                                                             ToolTip="Type a value and press Enter (0.00–1.00)"
+                                                             LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                    <Button x:Name="SetChatDecisionThresholdReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                            Margin="3,0,0,0" Tag="{Binding ElementName=SetChatDecisionThresholdSlider}" ToolTip="Reset to default (0.50)" Click="SliderReset_Click" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="When a decision model is selected above, an excerpt is kept only if the model's probability that it helps answer the question is at least this value (0.00–1.00). Lower values keep more excerpts; higher values are stricter." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <Grid Grid.Row="2" Height="20">
+                                                    <Slider x:Name="SetChatDecisionThresholdSlider" Style="{StaticResource ModernSliderStyle}" Tag="0.5"
+                                                            Minimum="0" Maximum="1" TickFrequency="0.05" IsSnapToTickEnabled="True"
+                                                            ValueChanged="ChatSlider_ValueChanged" />
+                                                    <Grid Margin="7,0,7,0" IsHitTestVisible="False">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="1*" />
+                                                            <ColumnDefinition Width="1*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="1.5" Height="8" CornerRadius="0.75" Background="#8B93A3" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}" Margin="0">
+                                        <StackPanel>
+                                            <TextBlock Text="Extra instructions" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,6"
+                                                       Text="Optional instructions appended to the system prompt. Leave blank for the standard benchmarked prompt; the small-model preset fills this with strict citation and refusal rules." />
+                                            <TextBox x:Name="SetChatInstructionsBox"
+                                                     Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}"
+                                                     BorderBrush="#3A3E46" BorderThickness="1"
+                                                     CaretBrush="{StaticResource TextPrimaryBrush}" SelectionBrush="#4E6C93"
+                                                     FontSize="11.5" Padding="7,5"
+                                                     AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                                                     MinHeight="64" MaxHeight="120"
+                                                     TextChanged="ChatInstructionsBox_TextChanged" />
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>

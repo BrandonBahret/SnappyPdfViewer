@@ -14,7 +14,8 @@ namespace SnappyPdfViewer.Services;
 /// <summary>Indexes coherent PDF passages with Ollama embeddings and combines semantic and lexical ranking.</summary>
 public sealed class OllamaEmbeddingService
 {
-    private const string ChunkerVersion = "paragraph-1400-180-v2";
+    // v4: Markdown sources drop fenced/indented code blocks before chunking, invalidating old caches.
+    private const string ChunkerVersion = "paragraph-1400-180-v4";
     private const int MaxChunkCharacters = 1400; // A conservative proxy for roughly 300–400 tokens.
     private const int ChunkOverlapCharacters = 180;
     private const int ResultsToShow = 10;
@@ -58,6 +59,16 @@ public sealed class OllamaEmbeddingService
     /// </summary>
     public async Task<List<DocumentPassage>> RetrievePassagesAsync(IDocumentTextSource source, string query, string endpoint, string model, int maxPassages, CancellationToken token, IProgress<EmbeddingProgress>? progress = null)
     {
+        var scored = await RetrieveScoredPassagesAsync(source, query, endpoint, model, maxPassages, token, progress);
+        return scored.Select(item => item.Passage).ToList();
+    }
+
+    /// <summary>
+    /// Same retrieval pipeline as <see cref="RetrievePassagesAsync"/>, but keeps the dense,
+    /// lexical, and fused scores so the chat UI can show why each chunk was chosen.
+    /// </summary>
+    public async Task<List<RetrievedPassage>> RetrieveScoredPassagesAsync(IDocumentTextSource source, string query, string endpoint, string model, int maxPassages, CancellationToken token, IProgress<EmbeddingProgress>? progress = null)
+    {
         if (maxPassages <= 0) return new();
         var (index, baseUri) = await EnsureIndexAsync(source, endpoint, model, token, progress);
         if (index.Passages.Count == 0) return new();
@@ -76,7 +87,8 @@ public sealed class OllamaEmbeddingService
         var fileInfo = source.FilePath is not null ? new FileInfo(source.FilePath) : null;
         string documentTitle = Path.GetFileNameWithoutExtension(source.FilePath ?? "Document");
         if (string.IsNullOrWhiteSpace(documentTitle)) documentTitle = "Document";
-        string indexKey = $"{ChunkerVersion}|{endpoint}|{source.FilePath}|{fileInfo?.Length}|{fileInfo?.LastWriteTimeUtc.Ticks}|{model}";
+        string scopeSuffix = string.IsNullOrEmpty(source.ScopeKey) ? string.Empty : $"|scope:{source.ScopeKey}";
+        string indexKey = $"{ChunkerVersion}|{endpoint}|{source.FilePath}|{fileInfo?.Length}|{fileInfo?.LastWriteTimeUtc.Ticks}|{model}{scopeSuffix}";
 
         if (_documentIndex.TryGetValue(indexKey, out var existing))
         {
@@ -134,7 +146,7 @@ public sealed class OllamaEmbeddingService
             {
                 token.ThrowIfCancellationRequested();
                 var inputs = passages.Skip(i).Take(batchSize)
-                    .Select(p => FormatDocumentInput(model, p.Title, p.EmbeddingText)).ToArray();
+                    .Select(p => p.EmbeddingText).ToArray();
                 using var response = await Client.PostAsJsonAsync(new Uri(baseUri, "/api/embed"), new EmbedRequest(model, inputs, Truncate: false), token);
                 response.EnsureSuccessStatusCode();
                 var result = await response.Content.ReadFromJsonAsync<EmbedResponse>(cancellationToken: token)
@@ -181,8 +193,10 @@ public sealed class OllamaEmbeddingService
 
     private static async Task<float[]> EmbedQueryAsync(Uri baseUri, string model, string query, CancellationToken token)
     {
-        string queryInput = IsEmbeddingGemma(model) ? $"task: search result | query: {query}" : query;
-        using var queryResponse = await Client.PostAsJsonAsync(new Uri(baseUri, "/api/embed"), new EmbedRequest(model, new[] { queryInput }, Truncate: false), token);
+        // Embed passages and queries as plain text. EmbeddingGemma's documented title/task prompt
+        // prefixes measurably lowered top-1 page accuracy in the hybrid (dense + BM25) ranking used
+        // here, so no model-specific prefixes are applied.
+        using var queryResponse = await Client.PostAsJsonAsync(new Uri(baseUri, "/api/embed"), new EmbedRequest(model, new[] { query }, Truncate: false), token);
         queryResponse.EnsureSuccessStatusCode();
         var queryResult = await queryResponse.Content.ReadFromJsonAsync<EmbedResponse>(cancellationToken: token)
             ?? throw new InvalidOperationException("Ollama returned an empty query embedding.");
@@ -196,33 +210,48 @@ public sealed class OllamaEmbeddingService
                 item.Passage.Start, item.Passage.Text.Length)).ToList();
     }
 
-    private static List<DocumentPassage> RankPassages(DocumentIndex index, string query, float[] queryVector, CancellationToken token, int maxPassages)
+    private static List<RetrievedPassage> RankPassages(DocumentIndex index, string query, float[] queryVector, CancellationToken token, int maxPassages)
     {
         return SelectTopPassages(index, query, queryVector, token, maxPassages)
-            .Select(item => new DocumentPassage(item.Passage.Page, item.Passage.Text, item.Passage.Title)).ToList();
+            .Select(item => new RetrievedPassage(
+                new DocumentPassage(item.Passage.Page, item.Passage.Text, item.Passage.Title),
+                item.DenseSimilarity,
+                item.DenseRank,
+                item.LexicalScore,
+                item.LexicalRank,
+                item.FusedScore)).ToList();
     }
 
-    private static List<(Passage Passage, int Index)> SelectTopPassages(DocumentIndex index, string query, float[] queryVector, CancellationToken token, int maxResults)
+    private static List<RankedPassage> SelectTopPassages(DocumentIndex index, string query, float[] queryVector, CancellationToken token, int maxResults)
     {
         if (index.Passages.Count == 0 || maxResults <= 0) return new();
         token.ThrowIfCancellationRequested();
 
+        int count = index.Passages.Count;
         // Reciprocal-rank fusion combines dense meaning matches with BM25-style exact-term matches
         // without comparing incomparable raw score scales.
-        var denseOrder = index.Passages.Select((p, i) => (i, Score: Cosine(queryVector, index.Vectors[i])))
-            .OrderByDescending(x => x.Score).Select((x, rank) => (x.i, Rank: rank + 1)).ToDictionary(x => x.i, x => x.Rank);
+        var denseScores = new double[count];
+        for (int i = 0; i < count; i++) denseScores[i] = Cosine(queryVector, index.Vectors[i]);
+        var denseOrder = Enumerable.Range(0, count)
+            .OrderByDescending(i => denseScores[i])
+            .Select((i, rank) => (Index: i, Rank: rank + 1))
+            .ToDictionary(x => x.Index, x => x.Rank);
         token.ThrowIfCancellationRequested();
-        var lexicalOrder = RankBm25(index.Passages, query).Select((i, rank) => (i, Rank: rank + 1)).ToDictionary(x => x.i, x => x.Rank);
+        var lexicalScores = ScoreBm25(index.Passages, query);
+        var lexicalOrder = Enumerable.Range(0, count).Where(i => lexicalScores[i] > 0)
+            .OrderByDescending(i => lexicalScores[i])
+            .Select((i, rank) => (Index: i, Rank: rank + 1))
+            .ToDictionary(x => x.Index, x => x.Rank);
         token.ThrowIfCancellationRequested();
         const double rrfConstant = 60;
-        var ranked = Enumerable.Range(0, index.Passages.Count)
+        var ranked = Enumerable.Range(0, count)
             .Select(i => (Index: i, Score: 1d / (rrfConstant + denseOrder[i]) +
                 (lexicalOrder.TryGetValue(i, out int lexicalRank) ? 1d / (rrfConstant + lexicalRank) : 0d)))
             .OrderByDescending(x => x.Score).ToList();
 
         // Overlapping chunks can both match one passage. Suppress those duplicates so navigation
         // and chat context present distinct places in the document instead of adjacent copies.
-        var selected = new List<(Passage Passage, int Index)>();
+        var selected = new List<RankedPassage>();
         foreach (var item in ranked)
         {
             token.ThrowIfCancellationRequested();
@@ -230,7 +259,14 @@ public sealed class OllamaEmbeddingService
             bool duplicatesExisting = selected.Any(existing => existing.Passage.Page == candidate.Page &&
                 OverlapRatio(existing.Passage, candidate) >= 0.5);
             if (duplicatesExisting) continue;
-            selected.Add((candidate, item.Index));
+            int? lexicalRank = lexicalOrder.TryGetValue(item.Index, out int rank) ? rank : null;
+            selected.Add(new RankedPassage(
+                candidate,
+                denseScores[item.Index],
+                denseOrder[item.Index],
+                lexicalScores[item.Index],
+                lexicalRank,
+                item.Score));
             if (selected.Count == maxResults) break;
         }
 
@@ -252,7 +288,8 @@ public sealed class OllamaEmbeddingService
             var fileInfo = new FileInfo(fullPath);
             if (!fileInfo.Exists) return null;
 
-            string documentIdentity = $"{ChunkerVersion}|{fullPath.ToUpperInvariant()}|{fileInfo.Length}|{fileInfo.LastWriteTimeUtc.Ticks}";
+            string scopeSuffix = string.IsNullOrEmpty(source.ScopeKey) ? string.Empty : $"|scope:{source.ScopeKey}";
+            string documentIdentity = $"{ChunkerVersion}|{fullPath.ToUpperInvariant()}|{fileInfo.Length}|{fileInfo.LastWriteTimeUtc.Ticks}{scopeSuffix}";
             string documentHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(documentIdentity)))[..24];
 
             string modelKey = model.Trim().ToLowerInvariant();
@@ -396,11 +433,6 @@ public sealed class OllamaEmbeddingService
         }
     }
 
-    private static bool IsEmbeddingGemma(string model) => model.Contains("embeddinggemma", StringComparison.OrdinalIgnoreCase);
-
-    private static string FormatDocumentInput(string model, string title, string text) =>
-        IsEmbeddingGemma(model) ? $"title: {title} | text: {text}" : text;
-
     private static double OverlapRatio(Passage a, Passage b)
     {
         int overlap = Math.Max(0, Math.Min(a.Start + a.Text.Length, b.Start + b.Text.Length) - Math.Max(a.Start, b.Start));
@@ -415,7 +447,7 @@ public sealed class OllamaEmbeddingService
         return aa == 0 || bb == 0 ? -1 : dot / Math.Sqrt(aa * bb);
     }
 
-    private static IEnumerable<int> RankBm25(IReadOnlyList<Passage> passages, string query)
+    private static double[] ScoreBm25(IReadOnlyList<Passage> passages, string query)
     {
         var terms = Tokenize(query).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var tokenized = passages.Select(p => Tokenize(p.EmbeddingText)).ToArray();
@@ -437,7 +469,7 @@ public sealed class OllamaEmbeddingService
                 scores[i] += idf * (tf * (k1 + 1)) / (tf + k1 * norm);
             }
         }
-        return Enumerable.Range(0, passages.Count).Where(i => scores[i] > 0).OrderByDescending(i => scores[i]);
+        return scores;
     }
 
     private static string[] Tokenize(string text) => Regex.Matches(text.ToLowerInvariant(), @"[\p{L}\p{N}]+")
@@ -451,10 +483,11 @@ public sealed class OllamaEmbeddingService
         {
             token.ThrowIfCancellationRequested();
             string text = source.GetPageText(page);
+            int absolutePage = source.FirstPageIndex + page;
             string? pageHeading = ExtractSectionHeading(text);
             if (!string.IsNullOrWhiteSpace(pageHeading)) currentTitle = $"{documentTitle} — {pageHeading}";
             foreach (var (start, end) in FindParagraphs(text))
-                AddParagraphChunks(passages, page, text, currentTitle, start, end);
+                AddParagraphChunks(passages, absolutePage, text, currentTitle, start, end);
         }
         return passages;
     }
@@ -545,6 +578,13 @@ public sealed class OllamaEmbeddingService
         return limit;
     }
 
+    private sealed record RankedPassage(
+        Passage Passage,
+        double DenseSimilarity,
+        int? DenseRank,
+        double LexicalScore,
+        int? LexicalRank,
+        double FusedScore);
     private sealed record Passage(int Page, int Start, string Text, string EmbeddingText, string Title);
     private sealed record DocumentIndex(List<Passage> Passages, List<float[]> Vectors);
     private sealed record CachedIndex(List<Passage> Passages, List<float[]> Vectors, int TotalCount);

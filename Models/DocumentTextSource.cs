@@ -9,4 +9,10 @@ public interface IDocumentTextSource
     string? FilePath { get; }
     int PageCount { get; }
     string GetPageText(int pageIndex);
+
+    /// <summary>Absolute page index of the source's first page (non-zero for scoped sources).</summary>
+    int FirstPageIndex => 0;
+
+    /// <summary>Identifies a restricted view of the document (for example a single outline section) so caches stay separate.</summary>
+    string ScopeKey => string.Empty;
 }
