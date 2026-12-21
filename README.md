@@ -15,7 +15,7 @@ A fast, lightweight Windows reader for **PDFs and Markdown**: silky-smooth on la
 ## Highlights
 
 - **Silky-smooth on big documents**: a virtualized canvas draws only what's on screen, with memory kept in check. No browser, no stutter.
-- **Chat with document**: ask questions about the open PDF or Markdown file and get streamed answers with clickable page citations, powered by your local Ollama. Outlined PDFs can be scoped to the current chapter or section. Click any answer to inspect the retrieved chunks, their retrieval and decision-model scores, and the exact prompt that was sent. Nothing leaves your machine.
+- **Chat with document**: ask questions about the open PDF or Markdown file and get streamed answers with clickable page citations, powered by local Ollama or configured official APIs (Ollama Cloud, OpenAI-compatible, Google Gemini). The chat model has one tool, `get_context_from_document`, so it can retrieve only the passages it needs and answer conversational follow-ups directly; models that cannot call tools fall back to retrieving context with your question. Outlined PDFs can be scoped to the current chapter or section. Click any answer to inspect the retrieved chunks, their retrieval and decision-model scores, and the exact prompt that was sent. Local mode keeps everything on your machine.
 - **Search that understands meaning**: instant literal find, plus optional semantic search that ranks passages by meaning, not just keywords.
 - **Dark Reading Mode**: soft charcoal paper inversion, easy on the eyes for long sessions.
 - **Thumbnail sidebar**: lazy-loaded page previews that stay quick even in long files.
@@ -42,7 +42,7 @@ A fast, lightweight Windows reader for **PDFs and Markdown**: silky-smooth on la
 
 ## Quick Start
 
-You'll need **Windows (x64)** and the **.NET 8 SDK**. Ollama is optional: only needed for semantic search and chat.
+You'll need **Windows (x64)** and the **.NET 8 SDK**. Ollama is optional: only needed for semantic search and chat when no official API provider is configured. AI providers can be configured in Settings or via environment variables (`SNAPPY_LLM_*`, `SNAPPY_EMBEDDING_*`, `SNAPPY_DECISION_*`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OLLAMA_API_KEY`).
 
 ```bash
 git clone https://github.com/BrandonBahret/SnappyPdfViewer.git

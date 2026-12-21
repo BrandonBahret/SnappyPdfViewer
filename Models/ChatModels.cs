@@ -35,6 +35,8 @@ public sealed class ChatContextChunk
     public double? DecisionRelevance { get; init; }
     public bool? DecisionApproved { get; init; }
     public double? DecisionThreshold { get; init; }
+    public string? ToolQuery { get; init; }
+    public int ToolRound { get; init; }
 
     public bool WasFilteredOut => DecisionApproved == false;
     public bool WasTruncated => IncludedInPrompt && SentText.Length < Text.Length;
@@ -48,6 +50,12 @@ public sealed class ChatContextChunk
             return string.IsNullOrWhiteSpace(Title) ? heading : $"{heading} · {Title}";
         }
     }
+
+    public string ToolLabel => ToolRound > 0 && !string.IsNullOrWhiteSpace(ToolQuery)
+        ? $"Tool call {ToolRound} · search: {ToolQuery}"
+        : string.Empty;
+
+    public bool HasToolLabel => ToolLabel.Length > 0;
 
     public string DisplayText => IncludedInPrompt ? SentText : Text;
 
@@ -114,17 +122,20 @@ public sealed class ChatContextChunk
 }
 
 /// <summary>One message exactly as it was sent to the chat model.</summary>
-public sealed record ChatPromptMessageInfo(string Role, string Content)
+public sealed record ChatPromptMessageInfo(string Role, string Content, string? ToolCalls = null)
 {
     public string Label => Role.ToLowerInvariant() switch
     {
         "system" => "System",
         "user" => "User",
         "assistant" => "Assistant",
+        "tool" => "Tool",
         _ => Role
     };
 
-    public string Header => FormattableString.Invariant($"{Label} · {Content.Length:N0} chars");
+    public string Header => string.IsNullOrWhiteSpace(ToolCalls)
+        ? FormattableString.Invariant($"{Label} · {Content.Length:N0} chars")
+        : FormattableString.Invariant($"{Label} · {Content.Length:N0} chars · {ToolCalls}");
 }
 
 /// <summary>Everything that went into one assistant answer: retrieval scores, decision verdicts, prompt budget, and messages.</summary>
@@ -144,6 +155,11 @@ public sealed class ChatResponseInspection
     public double DecisionThreshold { get; init; }
     public string? DecisionError { get; init; }
     public string ScopeLabel { get; init; } = string.Empty;
+    public bool Agentic { get; init; }
+    public int ToolCallCount { get; init; }
+    public IReadOnlyList<string> ToolQueries { get; init; } = Array.Empty<string>();
+    public bool FallbackUsed { get; init; }
+    public string? FallbackReason { get; init; }
     public IReadOnlyList<ChatContextChunk> Chunks { get; init; } = Array.Empty<ChatContextChunk>();
     public IReadOnlyList<ChatPromptMessageInfo> PromptMessages { get; init; } = Array.Empty<ChatPromptMessageInfo>();
 
@@ -157,6 +173,31 @@ public sealed class ChatResponseInspection
     public string ScopeSummary => string.IsNullOrWhiteSpace(ScopeLabel)
         ? string.Empty
         : $"Scope: {ScopeLabel}";
+
+    public string ToolSummary
+    {
+        get
+        {
+            if (FallbackUsed)
+            {
+                string reason = string.IsNullOrWhiteSpace(FallbackReason)
+                    ? "the selected model could not use the document tool"
+                    : FallbackReason.Trim().TrimEnd('.', '!', '?');
+                return $"Document tool: {reason}. Retrieved context with your question instead.";
+            }
+            if (ToolCallCount > 0)
+            {
+                string queries = ToolQueries.Count == 0
+                    ? string.Empty
+                    : " · " + string.Join(" · ", ToolQueries.Select(query => $"\"{query}\""));
+                return FormattableString.Invariant(
+                    $"Document tool: {ToolCallCount} call{(ToolCallCount == 1 ? string.Empty : "s")}{queries}");
+            }
+            return Agentic
+                ? "Document tool: the model answered without retrieving document context."
+                : "Document tool: not offered.";
+        }
+    }
 
     public string DecisionSummary
     {
@@ -288,7 +329,9 @@ public sealed class ChatMessageItem : INotifyPropertyChanged
     public string InspectLabel => _isInspectionExpanded
         ? "Hide details"
         : _inspection is { } inspection
-            ? $"Inspect · {inspection.SentCount} of {inspection.RetrievedCount} chunks sent"
+            ? inspection.ToolCallCount > 0
+                ? FormattableString.Invariant($"Inspect · {inspection.SentCount} chunks · {inspection.ToolCallCount} tool call{(inspection.ToolCallCount == 1 ? string.Empty : "s")}")
+                : $"Inspect · {inspection.SentCount} of {inspection.RetrievedCount} chunks sent"
             : string.Empty;
 
     public event PropertyChangedEventHandler? PropertyChanged;

@@ -27,10 +27,10 @@ public partial class MainWindow : Window
     private readonly RecentFilesService _recentFiles = new();
     private readonly PdfNavigationHistory _pdfNavigationHistory = new();
     private readonly MarkdownStylesheetService _mdStyles = new();
-    private readonly OllamaEmbeddingService _ollamaEmbeddings = new();
-    private readonly OllamaChatService _ollamaChat = new();
+    private readonly AiEmbeddingService _aiEmbeddings = new();
+    private readonly AiChatService _aiChat = new();
     private const string DecisionFilterOff = "Off";
-    private readonly OllamaDecisionService _ollamaDecision = new();
+    private readonly AiDecisionService _aiDecision = new();
     private readonly Dictionary<string, ChatSession> _chatSessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _chatScrollTimer;
     private readonly ObservableCollection<ThumbnailItem> _thumbnails = new();
@@ -44,6 +44,7 @@ public partial class MainWindow : Window
     private bool _suppressReaderSettingsEvents;
     private bool _suppressMdSettingsEvents;
     private bool _suppressChatSettingsEvents;
+    private bool _suppressAiProviderSettingsEvents;
     private bool _suppressChatModelPresetApply;
     private bool _suppressChatScopeEvents;
     private bool _suppressOutlineStateSave;
@@ -114,6 +115,7 @@ public partial class MainWindow : Window
     private bool _chatBusy;
     private bool _chatModelsLoaded;
     private bool _chatModelsLoading;
+    private readonly Dictionary<string, IReadOnlyList<string>> _chatModelCapabilities = new(StringComparer.OrdinalIgnoreCase);
     private bool _chatDocumentIsMarkdown;
     private string? _chatDocumentPath;
     private double _lastChatResponsiveWidth = -1;
@@ -179,20 +181,27 @@ public partial class MainWindow : Window
         };
         ApplyChatResponsiveLayout(ChatPanelDefaultWidth);
 
-        OllamaEndpointBox.Text = _recentFiles.State.OllamaEndpoint;
-        if (!string.IsNullOrWhiteSpace(_recentFiles.State.EmbeddingModel))
+        var initialEmbedding = AiConfiguration.Resolve(_recentFiles.State, AiRole.Embedding);
+        OllamaEndpointBox.Text = initialEmbedding.Provider == AiProviders.Ollama
+            ? initialEmbedding.Endpoint
+            : _recentFiles.State.OllamaEndpoint;
+        if (!string.IsNullOrWhiteSpace(initialEmbedding.Model))
         {
-            EmbeddingModelBox.ItemsSource = new[] { _recentFiles.State.EmbeddingModel };
+            EmbeddingModelBox.ItemsSource = new[] { initialEmbedding.Model };
             EmbeddingModelBox.SelectedIndex = 0;
         }
         SemanticSettingsPanel.Visibility = _recentFiles.State.SemanticSearch ? Visibility.Visible : Visibility.Collapsed;
         ApplySearchModeVisual(_recentFiles.State.SemanticSearch);
+        SyncAiProviderSettingsPage();
 
-        // Restore chat model selections before Ollama is queried so the panel works immediately.
-        ChatEndpointBox.Text = _recentFiles.State.OllamaEndpoint;
-        if (!string.IsNullOrWhiteSpace(_recentFiles.State.ChatModel))
+        // Restore chat model selections before the provider is queried so the panel works immediately.
+        var initialLlm = AiConfiguration.Resolve(_recentFiles.State, AiRole.Llm);
+        ChatEndpointBox.Text = initialLlm.Provider == AiProviders.Ollama
+            ? initialLlm.Endpoint
+            : _recentFiles.State.OllamaEndpoint;
+        if (!string.IsNullOrWhiteSpace(initialLlm.Model))
         {
-            var savedChatModels = new[] { _recentFiles.State.ChatModel };
+            var savedChatModels = new[] { initialLlm.Model };
             ChatModelBox.ItemsSource = savedChatModels;
             SetChatModelCombo.ItemsSource = savedChatModels;
             ChatModelBox.SelectedIndex = 0;
@@ -200,27 +209,25 @@ public partial class MainWindow : Window
             ChatSetupPanel.Visibility = Visibility.Collapsed;
             ChatSettingsToggle.IsChecked = false;
         }
-        string? savedChatEmbedding = !string.IsNullOrWhiteSpace(_recentFiles.State.ChatEmbeddingModel)
-            ? _recentFiles.State.ChatEmbeddingModel
-            : _recentFiles.State.EmbeddingModel;
-        if (!string.IsNullOrWhiteSpace(savedChatEmbedding))
+        if (!string.IsNullOrWhiteSpace(initialEmbedding.Model))
         {
-            var savedEmbeddings = new[] { savedChatEmbedding };
+            var savedEmbeddings = new[] { initialEmbedding.Model };
             ChatEmbeddingModelBox.ItemsSource = savedEmbeddings;
             SetChatEmbeddingCombo.ItemsSource = savedEmbeddings;
             ChatEmbeddingModelBox.SelectedIndex = 0;
             SetChatEmbeddingCombo.SelectedIndex = 0;
         }
-        var savedDecisionOptions = string.IsNullOrWhiteSpace(_recentFiles.State.ChatDecisionModel)
+        var initialDecision = AiConfiguration.Resolve(_recentFiles.State, AiRole.Decision);
+        var savedDecisionOptions = string.IsNullOrWhiteSpace(initialDecision.Model)
             ? new[] { DecisionFilterOff }
-            : new[] { DecisionFilterOff, _recentFiles.State.ChatDecisionModel };
+            : new[] { DecisionFilterOff, initialDecision.Model };
         SetChatDecisionModelCombo.ItemsSource = savedDecisionOptions;
         ChatDecisionModelBox.ItemsSource = savedDecisionOptions;
-        string initialDecision = _recentFiles.State.DecisionModelEnabled && !string.IsNullOrWhiteSpace(_recentFiles.State.ChatDecisionModel)
-            ? _recentFiles.State.ChatDecisionModel
+        string initialDecisionSelection = _recentFiles.State.DecisionModelEnabled && !string.IsNullOrWhiteSpace(initialDecision.Model)
+            ? initialDecision.Model
             : DecisionFilterOff;
-        SetChatDecisionModelCombo.SelectedItem = initialDecision;
-        ChatDecisionModelBox.SelectedItem = initialDecision;
+        SetChatDecisionModelCombo.SelectedItem = initialDecisionSelection;
+        ChatDecisionModelBox.SelectedItem = initialDecisionSelection;
         _chatScrollTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromMilliseconds(120)
@@ -1201,6 +1208,7 @@ public partial class MainWindow : Window
         SyncReaderSettingsPage(_recentFiles.State.Reader ?? new ReaderSettings());
         SyncMarkdownStyleControls();
         SyncPerformanceOverlayControls();
+        SyncAiProviderSettingsPage();
         SyncChatSettingsPage(_recentFiles.State.Chat ??= new ChatSettings());
 
         double drawerWidth = Math.Clamp(ActualWidth > 0 ? ActualWidth * 0.52 : 660, 560, 720);
@@ -1451,6 +1459,17 @@ public partial class MainWindow : Window
         var chatDefaults = ChatModelPresets.DefaultSettings();
         _recentFiles.State.Chat = chatDefaults.Clone();
         _recentFiles.State.ChatSettingsVersion = ChatModelPresets.CurrentSettingsVersion;
+        _recentFiles.State.Llm = new AiProviderSettings();
+        _recentFiles.State.Embedding = new AiProviderSettings();
+        _recentFiles.State.Decision = new AiProviderSettings();
+        _recentFiles.State.ChatModel = ChatModelPresets.RecommendedChatModel;
+        _recentFiles.State.ChatEmbeddingModel = ChatModelPresets.RecommendedEmbeddingModel;
+        _recentFiles.State.ChatDecisionModel = string.Empty;
+        _recentFiles.State.DecisionModelEnabled = false;
+        _recentFiles.State.OllamaEndpoint = "http://localhost:11434";
+        OllamaEndpointBox.Text = _recentFiles.State.OllamaEndpoint;
+        ChatEndpointBox.Text = _recentFiles.State.OllamaEndpoint;
+        SyncAiProviderSettingsPage();
         _recentFiles.Save();
 
         SyncReaderSettingsPage(defaults);
@@ -1684,12 +1703,222 @@ public partial class MainWindow : Window
             _recentFiles.State.DecisionRelevanceThreshold,
             SetChatDecisionThresholdSlider.Minimum,
             SetChatDecisionThresholdSlider.Maximum);
-        string decisionSelection = _recentFiles.State.DecisionModelEnabled && !string.IsNullOrWhiteSpace(_recentFiles.State.ChatDecisionModel)
-            ? _recentFiles.State.ChatDecisionModel
+        var decisionConfig = AiConfiguration.Resolve(_recentFiles.State, AiRole.Decision);
+        string decisionSelection = _recentFiles.State.DecisionModelEnabled && !string.IsNullOrWhiteSpace(decisionConfig.Model)
+            ? decisionConfig.Model
             : DecisionFilterOff;
         SelectDecisionModelOption(decisionSelection);
         _suppressChatSettingsEvents = false;
         UpdateChatSettingsLabels(settings);
+    }
+
+    private void SyncAiProviderSettingsPage()
+    {
+        if (SetLlmProviderCombo is null) return;
+        _suppressAiProviderSettingsEvents = true;
+        try
+        {
+            var state = _recentFiles.State;
+            var llm = AiConfiguration.GetSettings(state, AiRole.Llm);
+            var embedding = AiConfiguration.GetSettings(state, AiRole.Embedding);
+            var decision = AiConfiguration.GetSettings(state, AiRole.Decision);
+
+            SetProviderChoices(SetLlmProviderCombo, llm.Provider);
+            SetProviderChoices(SetEmbeddingProviderCombo, embedding.Provider);
+            SetProviderChoices(SetDecisionProviderCombo, decision.Provider);
+
+            SetLlmEndpointBox.Text = llm.Endpoint;
+            SetLlmModelBox.Text = llm.Model;
+            SetLlmApiKeyBox.Password = AiConfiguration.GetStoredApiKey(llm);
+
+            SetEmbeddingEndpointBox.Text = embedding.Endpoint;
+            SetEmbeddingModelBox.Text = embedding.Model;
+            SetEmbeddingApiKeyBox.Password = AiConfiguration.GetStoredApiKey(embedding);
+            SetEmbeddingDimensionsBox.Text = embedding.Dimensions?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+
+            SetDecisionEndpointBox.Text = decision.Endpoint;
+            SetDecisionModelBox.Text = decision.Model;
+            SetDecisionApiKeyBox.Password = AiConfiguration.GetStoredApiKey(decision);
+            UpdateAiProviderStatuses();
+        }
+        finally
+        {
+            _suppressAiProviderSettingsEvents = false;
+        }
+    }
+
+    private static void SetProviderChoices(ComboBox combo, string storedProvider)
+    {
+        combo.ItemsSource = AiProviders.All;
+        string normalized = (storedProvider ?? string.Empty).Trim();
+        var selected = AiProviders.All.FirstOrDefault(option =>
+            string.Equals(option.Id, normalized, StringComparison.OrdinalIgnoreCase));
+        combo.SelectedItem = selected ?? AiProviders.All[0];
+    }
+
+    private static string GetSelectedProviderId(ComboBox combo) =>
+        (combo.SelectedItem as AiProviders.ProviderChoice)?.Id ?? string.Empty;
+
+    private void UpdateAiProviderStatuses()
+    {
+        if (SetLlmProviderStatus is null) return;
+        var state = _recentFiles.State;
+        SetLlmProviderStatus.Text = AiConfiguration.DescribeEffective(state, AiRole.Llm);
+        SetEmbeddingProviderStatus.Text = AiConfiguration.DescribeEffective(state, AiRole.Embedding);
+        SetDecisionProviderStatus.Text = AiConfiguration.DescribeEffective(state, AiRole.Decision);
+    }
+
+    private void ProviderSettingsCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressAiProviderSettingsEvents || !IsLoaded) return;
+        if (sender is not ComboBox combo) return;
+        string providerId = GetSelectedProviderId(combo);
+        AiRole role = ReferenceEquals(combo, SetLlmProviderCombo) ? AiRole.Llm
+            : ReferenceEquals(combo, SetEmbeddingProviderCombo) ? AiRole.Embedding
+            : AiRole.Decision;
+        var settings = AiConfiguration.GetSettings(_recentFiles.State, role);
+        settings.Provider = providerId;
+        var option = AiProviders.All.FirstOrDefault(item => string.Equals(item.Id, providerId, StringComparison.OrdinalIgnoreCase));
+        if (option is not null)
+        {
+            if (providerId.Length == 0)
+            {
+                settings.Endpoint = string.Empty;
+                settings.Model = string.Empty;
+                settings.Dimensions = null;
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(settings.Endpoint)) settings.Endpoint = option.DefaultEndpoint;
+                if (string.IsNullOrWhiteSpace(settings.Model)) settings.Model = AiProviders.DefaultModel(role, providerId);
+            }
+        }
+        SyncAiProviderSettingsPage();
+        CommitAiProviderSettings();
+    }
+
+    private void ProviderSettingsField_Changed(object sender, RoutedEventArgs e)
+    {
+        if (sender is PasswordBox passwordBox)
+        {
+            // PasswordBox has no LostFocus routed event; handled through PasswordChanged below.
+            _ = passwordBox;
+            return;
+        }
+        CommitAiProviderSettings();
+    }
+
+    private void ProviderSettingsField_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            CommitAiProviderSettings();
+            e.Handled = true;
+        }
+    }
+
+    private void ProviderSettingsPassword_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressAiProviderSettingsEvents || !IsLoaded) return;
+        CommitAiProviderSettings();
+    }
+
+    private void CommitAiProviderSettings()
+    {
+        if (_suppressAiProviderSettingsEvents || !IsLoaded) return;
+        var state = _recentFiles.State;
+
+        var llm = AiConfiguration.GetSettings(state, AiRole.Llm);
+        llm.Provider = GetSelectedProviderId(SetLlmProviderCombo);
+        llm.Endpoint = SetLlmEndpointBox.Text.Trim();
+        llm.Model = SetLlmModelBox.Text.Trim();
+        AiConfiguration.SetStoredApiKey(llm, SetLlmApiKeyBox.Password);
+
+        var embedding = AiConfiguration.GetSettings(state, AiRole.Embedding);
+        embedding.Provider = GetSelectedProviderId(SetEmbeddingProviderCombo);
+        embedding.Endpoint = SetEmbeddingEndpointBox.Text.Trim();
+        embedding.Model = SetEmbeddingModelBox.Text.Trim();
+        AiConfiguration.SetStoredApiKey(embedding, SetEmbeddingApiKeyBox.Password);
+        embedding.Dimensions = int.TryParse(SetEmbeddingDimensionsBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int dims) && dims > 0
+            ? Math.Min(dims, 32_768)
+            : null;
+
+        var decision = AiConfiguration.GetSettings(state, AiRole.Decision);
+        decision.Provider = GetSelectedProviderId(SetDecisionProviderCombo);
+        decision.Endpoint = SetDecisionEndpointBox.Text.Trim();
+        decision.Model = SetDecisionModelBox.Text.Trim();
+        AiConfiguration.SetStoredApiKey(decision, SetDecisionApiKeyBox.Password);
+
+        llm.Normalize();
+        embedding.Normalize();
+        decision.Normalize();
+
+        var resolvedLlm = AiConfiguration.Resolve(state, AiRole.Llm);
+        var resolvedEmbedding = AiConfiguration.Resolve(state, AiRole.Embedding);
+        var resolvedDecision = AiConfiguration.Resolve(state, AiRole.Decision);
+        if (!string.IsNullOrWhiteSpace(resolvedLlm.Model)) state.ChatModel = resolvedLlm.Model;
+        if (!string.IsNullOrWhiteSpace(resolvedEmbedding.Model)) state.ChatEmbeddingModel = resolvedEmbedding.Model;
+        if (!string.IsNullOrWhiteSpace(resolvedDecision.Model)) state.ChatDecisionModel = resolvedDecision.Model;
+
+        if (resolvedEmbedding.Provider == AiProviders.Ollama) OllamaEndpointBox.Text = resolvedEmbedding.Endpoint;
+        if (resolvedLlm.Provider == AiProviders.Ollama) ChatEndpointBox.Text = resolvedLlm.Endpoint;
+
+        SyncProviderPickersFromResolved(resolvedLlm, resolvedEmbedding, resolvedDecision);
+        _recentFiles.Save();
+        UpdateAiProviderStatuses();
+        UpdateChatModelSummary();
+    }
+
+    private void SyncProviderPickersFromResolved(AiRuntimeConfig llm, AiRuntimeConfig embedding, AiRuntimeConfig decision)
+    {
+        _suppressChatModelPresetApply = true;
+        try
+        {
+            EnsureComboSelection(ChatModelBox, llm.Model);
+            EnsureComboSelection(SetChatModelCombo, llm.Model);
+            EnsureComboSelection(ChatEmbeddingModelBox, embedding.Model);
+            EnsureComboSelection(SetChatEmbeddingCombo, embedding.Model);
+
+            string decisionSelection = _recentFiles.State.DecisionModelEnabled && !string.IsNullOrWhiteSpace(decision.Model)
+                ? decision.Model
+                : DecisionFilterOff;
+            EnsureDecisionComboSelection(ChatDecisionModelBox, decisionSelection);
+            EnsureDecisionComboSelection(SetChatDecisionModelCombo, decisionSelection);
+        }
+        finally
+        {
+            _suppressChatModelPresetApply = false;
+        }
+    }
+
+    private static void EnsureComboSelection(ComboBox? combo, string? model)
+    {
+        if (combo is null || string.IsNullOrWhiteSpace(model)) return;
+        var options = combo.Items.OfType<string>().ToList();
+        var match = options.FirstOrDefault(option => string.Equals(option, model, StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+        {
+            options.Add(model);
+            combo.ItemsSource = options;
+            match = model;
+        }
+        combo.SelectedItem = match;
+    }
+
+    private static void EnsureDecisionComboSelection(ComboBox? combo, string selection)
+    {
+        if (combo is null) return;
+        var options = combo.Items.OfType<string>().ToList();
+        if (options.Count == 0 || !options.Contains(DecisionFilterOff)) options.Insert(0, DecisionFilterOff);
+        if (string.IsNullOrWhiteSpace(selection)) selection = DecisionFilterOff;
+        var match = options.FirstOrDefault(option => string.Equals(option, selection, StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+        {
+            options.Add(selection);
+            match = selection;
+        }
+        combo.ItemsSource = options;
+        combo.SelectedItem = match;
     }
 
     private void UpdateChatSettingsLabels(ChatSettings s)
@@ -1735,7 +1964,11 @@ public partial class MainWindow : Window
         string decisionSelection = SetChatDecisionModelCombo.SelectedItem as string ?? DecisionFilterOff;
         bool decisionEnabled = !string.Equals(decisionSelection, DecisionFilterOff, StringComparison.OrdinalIgnoreCase);
         _recentFiles.State.DecisionModelEnabled = decisionEnabled;
-        if (decisionEnabled) _recentFiles.State.ChatDecisionModel = decisionSelection;
+        if (decisionEnabled)
+        {
+            _recentFiles.State.ChatDecisionModel = decisionSelection;
+            AiConfiguration.GetSettings(_recentFiles.State, AiRole.Decision).Model = decisionSelection;
+        }
         SyncQuickDecisionCombo(decisionSelection);
         _recentFiles.State.DecisionRelevanceThreshold = Math.Round(Math.Clamp(
             SetChatDecisionThresholdSlider.Value,
@@ -1759,9 +1992,12 @@ public partial class MainWindow : Window
         if (SetChatPresetSummary is null) return;
         var chat = _recentFiles.State.Chat ?? new ChatSettings();
         chat.Normalize();
-        string model = string.IsNullOrWhiteSpace(_recentFiles.State.ChatModel)
-            ? ChatModelPresets.RecommendedChatModel
-            : _recentFiles.State.ChatModel;
+        string model = !string.IsNullOrWhiteSpace(_recentFiles.State.Llm?.Model)
+            ? _recentFiles.State.Llm.Model
+            : !string.IsNullOrWhiteSpace(_recentFiles.State.ChatModel)
+                ? _recentFiles.State.ChatModel
+                : AiConfiguration.Resolve(_recentFiles.State, AiRole.Llm).Model;
+        if (string.IsNullOrWhiteSpace(model)) model = ChatModelPresets.RecommendedChatModel;
         bool atPreset = ChatModelPresets.SettingsEqual(chat, ChatModelPresets.ForModel(model));
         bool atDefault = ChatModelPresets.SettingsEqual(chat, ChatModelPresets.DefaultSettings());
 
@@ -1815,7 +2051,11 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(selection)) selection = DecisionFilterOff;
         bool enabled = !string.Equals(selection, DecisionFilterOff, StringComparison.OrdinalIgnoreCase);
         _recentFiles.State.DecisionModelEnabled = enabled;
-        if (enabled) _recentFiles.State.ChatDecisionModel = selection;
+        if (enabled)
+        {
+            _recentFiles.State.ChatDecisionModel = selection;
+            AiConfiguration.GetSettings(_recentFiles.State, AiRole.Decision).Model = selection;
+        }
         _suppressChatModelPresetApply = true;
         try
         {
@@ -1868,12 +2108,14 @@ public partial class MainWindow : Window
     private string GetSelectedChatModel() =>
         SetChatModelCombo?.SelectedItem as string
         ?? ChatModelBox.SelectedItem as string
-        ?? _recentFiles.State.ChatModel;
+        ?? (string.IsNullOrWhiteSpace(_recentFiles.State.Llm?.Model) ? null : _recentFiles.State.Llm.Model)
+        ?? AiConfiguration.Resolve(_recentFiles.State, AiRole.Llm).Model;
 
     private string GetSelectedChatEmbeddingModel() =>
         SetChatEmbeddingCombo?.SelectedItem as string
         ?? ChatEmbeddingModelBox.SelectedItem as string
-        ?? _recentFiles.State.ChatEmbeddingModel;
+        ?? (string.IsNullOrWhiteSpace(_recentFiles.State.Embedding?.Model) ? null : _recentFiles.State.Embedding.Model)
+        ?? AiConfiguration.Resolve(_recentFiles.State, AiRole.Embedding).Model;
 
     private void ApplyChatModelPreset_Click(object sender, RoutedEventArgs e)
     {
@@ -1905,6 +2147,7 @@ public partial class MainWindow : Window
             if (!string.Equals(SetChatModelCombo.SelectedItem as string, model, StringComparison.Ordinal))
                 SetChatModelCombo.SelectedItem = model;
             _recentFiles.State.ChatModel = model;
+            AiConfiguration.GetSettings(_recentFiles.State, AiRole.Llm).Model = model;
         }
         finally
         {
@@ -1940,6 +2183,7 @@ public partial class MainWindow : Window
             if (!string.Equals(SetChatEmbeddingCombo.SelectedItem as string, model, StringComparison.Ordinal))
                 SetChatEmbeddingCombo.SelectedItem = model;
             _recentFiles.State.ChatEmbeddingModel = model;
+            AiConfiguration.GetSettings(_recentFiles.State, AiRole.Embedding).Model = model;
         }
         finally
         {
@@ -2964,24 +3208,40 @@ public partial class MainWindow : Window
     private void FindPrev_Click(object sender, RoutedEventArgs e) => NavigateHit(-1);
     private void FindNext_Click(object sender, RoutedEventArgs e) => NavigateHit(1);
 
+    private AiRuntimeConfig ResolveEffectiveConfig(AiRole role, string? ollamaEndpointOverride = null)
+    {
+        var config = AiConfiguration.Resolve(_recentFiles.State, role);
+        if (config.Provider == AiProviders.Ollama && !string.IsNullOrWhiteSpace(ollamaEndpointOverride))
+        {
+            string endpoint = ollamaEndpointOverride.Trim().TrimEnd('/');
+            if (endpoint.Length > 0) config = config with { Endpoint = endpoint };
+        }
+        return config;
+    }
+
     private async void LoadOllamaModels_Click(object sender, RoutedEventArgs e)
     {
         OllamaModelsStatus.Text = "Loading models…";
         try
         {
-            string? selected = EmbeddingModelBox.SelectedItem as string;
-            var models = await _ollamaEmbeddings.GetModelsAsync(OllamaEndpointBox.Text);
+            var config = ResolveEffectiveConfig(AiRole.Embedding, OllamaEndpointBox.Text);
+            string? selected = EmbeddingModelBox.SelectedItem as string ?? config.Model;
+            var models = await _aiEmbeddings.GetModelsAsync(config, default);
+            if (!string.IsNullOrWhiteSpace(selected) &&
+                !models.Contains(selected, StringComparer.OrdinalIgnoreCase))
+                models.Insert(0, selected);
             EmbeddingModelBox.ItemsSource = models;
-            if (selected is not null && models.Contains(selected, StringComparer.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(selected) && models.Contains(selected, StringComparer.OrdinalIgnoreCase))
                 EmbeddingModelBox.SelectedItem = models.First(m => string.Equals(m, selected, StringComparison.OrdinalIgnoreCase));
+            string provider = config.ProviderDisplayName;
             OllamaModelsStatus.Text = models.Count == 0
-                ? "No models found. Install one with ollama pull <model>."
-                : $"Choose an installed model ({models.Count} found).";
+                ? $"No models found from {provider}. Enter a model name in Settings → Chat or check the provider."
+                : $"{provider}: choose an embedding model ({models.Count} found).";
         }
         catch (Exception ex)
         {
             OllamaModelsStatus.Text = ex is HttpRequestException
-                ? "Could not reach Ollama. Check the server URL and that Ollama is running."
+                ? "Could not reach the embedding provider. Check the endpoint, network, and API key."
                 : ex.Message;
         }
     }
@@ -3010,6 +3270,7 @@ public partial class MainWindow : Window
         _searchCts = new CancellationTokenSource();
         var progress = new Progress<int>(p => FindCountBadge.Text = $"{p}…");
         EmbeddingProgressPanel.Visibility = Visibility.Collapsed;
+        AiRuntimeConfig? searchConfig = null;
 
         try
         {
@@ -3017,14 +3278,32 @@ public partial class MainWindow : Window
             List<SearchHit> hits;
             if (_recentFiles.State.SemanticSearch)
             {
-                if (EmbeddingModelBox.SelectedItem is not string model || string.IsNullOrWhiteSpace(model))
+                var embeddingConfig = ResolveEffectiveConfig(AiRole.Embedding, OllamaEndpointBox.Text);
+                searchConfig = embeddingConfig;
+                string model = EmbeddingModelBox.SelectedItem as string ?? embeddingConfig.Model;
+                if (string.IsNullOrWhiteSpace(model))
                 {
                     FindCountBadge.Text = "Choose model";
-                    OllamaModelsStatus.Text = "Load models from Ollama and choose one before searching.";
+                    OllamaModelsStatus.Text = "Choose an embedding model in Settings → Chat or click Load models.";
                     return;
                 }
-                _recentFiles.State.OllamaEndpoint = OllamaEndpointBox.Text.Trim();
-                _recentFiles.State.EmbeddingModel = model;
+                embeddingConfig = embeddingConfig with { Model = model.Trim() };
+                searchConfig = embeddingConfig;
+                string? validation = AiConfiguration.Validate(embeddingConfig);
+                if (validation is not null)
+                {
+                    FindCountBadge.Text = "Check settings";
+                    OllamaModelsStatus.Text = validation;
+                    return;
+                }
+                if (embeddingConfig.Provider == AiProviders.Ollama)
+                {
+                    _recentFiles.State.OllamaEndpoint = embeddingConfig.Endpoint;
+                    OllamaEndpointBox.Text = embeddingConfig.Endpoint;
+                }
+                _recentFiles.State.Embedding.Model = embeddingConfig.Model;
+                _recentFiles.State.EmbeddingModel = embeddingConfig.Model;
+                _recentFiles.State.ChatEmbeddingModel = embeddingConfig.Model;
                 _recentFiles.Save();
                 FindCountBadge.Text = "Embedding…";
                 EmbeddingProgressPanel.Visibility = Visibility.Visible;
@@ -3039,7 +3318,7 @@ public partial class MainWindow : Window
                         EmbeddingProgressBar.Value = Math.Min(p.Completed, p.Total);
                     }
                 });
-                hits = await _ollamaEmbeddings.SearchAsync(_engine, query, OllamaEndpointBox.Text, model, _searchCts.Token, embeddingProgress);
+                hits = await _aiEmbeddings.SearchAsync(_engine, query, embeddingConfig, _searchCts.Token, embeddingProgress);
             }
             else hits = await _engine.SearchAsync(query, _searchCts.Token, progress);
 
@@ -3062,7 +3341,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             FindCountBadge.Text = ex is HttpRequestException
-                ? "Ollama unavailable"
+                ? $"{searchConfig?.ProviderDisplayName ?? "Provider"} unavailable"
                 : ex.Message.Length > 38 ? ex.Message[..38] + "…" : ex.Message;
         }
         finally
@@ -3502,18 +3781,24 @@ public partial class MainWindow : Window
         else
         {
             ChatEmptyTitle.Text = "Ask this document anything";
+            var llmConfig = AiConfiguration.Resolve(_recentFiles.State, AiRole.Llm);
+            var embeddingConfig = AiConfiguration.Resolve(_recentFiles.State, AiRole.Embedding);
+            string embeddingSource = $"{embeddingConfig.ProviderDisplayName} embeddings";
+            string privacy = llmConfig.Provider == AiProviders.Ollama && embeddingConfig.Provider == AiProviders.Ollama
+                ? "Nothing leaves your machine."
+                : "Cloud requests go to the providers selected in Settings → Chat.";
             if (_chatDocumentIsMarkdown)
             {
-                ChatEmptySubtitle.Text = "Answers are grounded in this Markdown file using local Ollama embeddings. Nothing leaves your machine.";
+                ChatEmptySubtitle.Text = $"Answers are grounded in this Markdown file using {embeddingSource}. {privacy}";
             }
             else if ((_activeChatSession?.ScopeMode ?? ChatScopeMode.EntirePdf) == ChatScopeMode.CurrentSection &&
                      TryGetCurrentPdfSection(out var section))
             {
-                ChatEmptySubtitle.Text = $"Answers are grounded in the current section, “{section.Title}” ({section.PageRangeLabel}), using local Ollama embeddings. Nothing leaves your machine.";
+                ChatEmptySubtitle.Text = $"Answers are grounded in the current section, “{section.Title}” ({section.PageRangeLabel}), using {embeddingSource}. {privacy}";
             }
             else
             {
-                ChatEmptySubtitle.Text = "Answers are grounded in the PDF's text using local Ollama embeddings. Nothing leaves your machine.";
+                ChatEmptySubtitle.Text = $"Answers are grounded in the PDF's text using {embeddingSource}. {privacy}";
             }
         }
     }
@@ -3555,15 +3840,37 @@ public partial class MainWindow : Window
         ShowChatModelsStatus("Loading models…");
         try
         {
-            var models = await _ollamaChat.GetModelDescriptorsAsync(ChatEndpointBox.Text);
-            PopulateChatModelLists(models);
-            _chatModelsLoaded = true;
+            var llmConfig = ResolveEffectiveConfig(AiRole.Llm, ChatEndpointBox.Text);
+            var embeddingConfig = ResolveEffectiveConfig(AiRole.Embedding, ChatEndpointBox.Text);
+            var decisionConfig = ResolveEffectiveConfig(AiRole.Decision, ChatEndpointBox.Text);
+            var errors = new List<string>();
+            var chatDescriptors = await LoadModelDescriptorsForRoleAsync(llmConfig, errors);
+            var embeddingDescriptors = await LoadModelDescriptorsForRoleAsync(embeddingConfig, errors);
+            var decisionDescriptors = await LoadModelDescriptorsForRoleAsync(decisionConfig, errors);
+            var chatModels = ModelNames(chatDescriptors);
+            var embeddingModels = ModelNames(embeddingDescriptors);
+            var decisionModels = ModelNames(decisionDescriptors);
+            _chatModelCapabilities.Clear();
+            foreach (var descriptor in chatDescriptors)
+            {
+                if (descriptor.Capabilities.Count > 0)
+                    _chatModelCapabilities[descriptor.Name] = descriptor.Capabilities;
+            }
+            if (decisionConfig.Provider == AiProviders.OpenAiCompatible && decisionModels.Count == 0)
+                decisionModels = chatModels.ToList();
+            if (decisionConfig.Provider != AiProviders.Ollama &&
+                !string.IsNullOrWhiteSpace(decisionConfig.Model) &&
+                !decisionModels.Contains(decisionConfig.Model, StringComparer.OrdinalIgnoreCase))
+                decisionModels.Insert(0, decisionConfig.Model);
+            PopulateChatModelLists(chatModels, embeddingModels, decisionModels, errors,
+                llmConfig, embeddingConfig, decisionConfig);
+            _chatModelsLoaded = errors.Count == 0;
         }
         catch (Exception ex)
         {
             _chatModelsLoaded = false;
             ShowChatModelsStatus(ex is HttpRequestException
-                ? "Could not reach Ollama. Check the server URL and that Ollama is running."
+                ? "Could not reach the selected provider. Check the endpoint, network, and API key."
                 : ex.Message);
         }
         finally
@@ -3572,51 +3879,74 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PopulateChatModelLists(IReadOnlyList<OllamaModelDescriptor> models)
+    private static async Task<List<AiModelDescriptor>> LoadModelDescriptorsForRoleAsync(AiRuntimeConfig config, List<string> errors)
     {
+        try
+        {
+            var descriptors = await AiModelCatalog.GetModelsAsync(config);
+            return AiModelCatalog.FilterForRole(descriptors, config.Role).ToList();
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"{config.ProviderDisplayName}: {(ex is HttpRequestException ? "unreachable" : ex.Message)}");
+            return new List<AiModelDescriptor>();
+        }
+    }
+
+    private static List<string> ModelNames(IReadOnlyList<AiModelDescriptor> descriptors) =>
+        descriptors
+            .Select(model => model.Name)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    private void PopulateChatModelLists(
+        List<string> chatModels,
+        List<string> embeddingModels,
+        List<string> decisionModels,
+        List<string> errors,
+        AiRuntimeConfig llmConfig,
+        AiRuntimeConfig embeddingConfig,
+        AiRuntimeConfig decisionConfig)
+    {
+        string? savedChat = !string.IsNullOrWhiteSpace(_recentFiles.State.Llm?.Model)
+            ? _recentFiles.State.Llm.Model
+            : llmConfig.Model;
         string? selectedChat = ChatModelBox.SelectedItem as string
             ?? SetChatModelCombo.SelectedItem as string
+            ?? savedChat
             ?? _recentFiles.State.ChatModel;
+        string? savedEmbedding = !string.IsNullOrWhiteSpace(_recentFiles.State.Embedding?.Model)
+            ? _recentFiles.State.Embedding.Model
+            : embeddingConfig.Model;
         string? selectedEmbedding = ChatEmbeddingModelBox.SelectedItem as string
             ?? SetChatEmbeddingCombo.SelectedItem as string
-            ?? (!string.IsNullOrWhiteSpace(_recentFiles.State.ChatEmbeddingModel)
-                ? _recentFiles.State.ChatEmbeddingModel
-                : _recentFiles.State.EmbeddingModel);
-        string desiredDecision = _recentFiles.State.DecisionModelEnabled && !string.IsNullOrWhiteSpace(_recentFiles.State.ChatDecisionModel)
-            ? _recentFiles.State.ChatDecisionModel
+            ?? savedEmbedding;
+        string savedDecision = _recentFiles.State.DecisionModelEnabled &&
+                               !string.IsNullOrWhiteSpace(decisionConfig.Model)
+            ? decisionConfig.Model
             : DecisionFilterOff;
         bool decisionFallback = false;
+
+        if (!string.IsNullOrWhiteSpace(selectedChat) &&
+            !chatModels.Contains(selectedChat, StringComparer.OrdinalIgnoreCase))
+            chatModels.Insert(0, selectedChat);
+        if (!string.IsNullOrWhiteSpace(selectedEmbedding) &&
+            !embeddingModels.Contains(selectedEmbedding, StringComparer.OrdinalIgnoreCase))
+            embeddingModels.Insert(0, selectedEmbedding);
 
         _suppressChatModelPresetApply = true;
         try
         {
-            // Prefer Ollama's reported capabilities: decision-only and embedding models cannot
-            // answer chat requests, so name heuristics alone let broken choices into the picker.
-            bool hasCapabilities = models.Any(model => model.Capabilities.Count > 0);
-            List<string> chatModels;
-            List<string> embeddingModels;
-            List<string> decisionModels;
-            if (hasCapabilities)
-            {
-                chatModels = models.Where(model => model.HasCapability("completion")).Select(model => model.Name).ToList();
-                embeddingModels = models.Where(model => model.HasCapability("embedding")).Select(model => model.Name).ToList();
-                decisionModels = models.Where(model => model.HasCapability("decision")).Select(model => model.Name).ToList();
-            }
-            else
-            {
-                // Older Ollama servers do not report capabilities; keep the name-based fallback.
-                chatModels = models.Select(model => model.Name).Where(name => !LooksLikeEmbeddingModel(name) && !LooksLikeDecisionModel(name)).ToList();
-                embeddingModels = models.Select(model => model.Name).ToList();
-                decisionModels = models.Select(model => model.Name).Where(LooksLikeDecisionModel).ToList();
-                if (chatModels.Count == 0) chatModels = models.Select(model => model.Name).ToList();
-            }
-
             ChatModelBox.ItemsSource = chatModels;
             SetChatModelCombo.ItemsSource = chatModels;
             ChatEmbeddingModelBox.ItemsSource = embeddingModels;
             SetChatEmbeddingCombo.ItemsSource = embeddingModels;
             var decisionOptions = new List<string> { DecisionFilterOff };
             decisionOptions.AddRange(decisionModels);
+            if (!string.Equals(savedDecision, DecisionFilterOff, StringComparison.OrdinalIgnoreCase) &&
+                !decisionOptions.Contains(savedDecision, StringComparer.OrdinalIgnoreCase))
+                decisionOptions.Add(savedDecision);
             SetChatDecisionModelCombo.ItemsSource = decisionOptions;
             ChatDecisionModelBox.ItemsSource = decisionOptions;
 
@@ -3652,7 +3982,7 @@ public partial class MainWindow : Window
             }
 
             var matchedDecision = decisionModels.FirstOrDefault(model =>
-                string.Equals(model, desiredDecision, StringComparison.OrdinalIgnoreCase));
+                string.Equals(model, savedDecision, StringComparison.OrdinalIgnoreCase));
             if (matchedDecision is not null)
             {
                 SelectDecisionModelOption(matchedDecision);
@@ -3660,36 +3990,48 @@ public partial class MainWindow : Window
             else
             {
                 SelectDecisionModelOption(DecisionFilterOff);
-                decisionFallback = !string.Equals(desiredDecision, DecisionFilterOff, StringComparison.OrdinalIgnoreCase);
+                decisionFallback = !string.Equals(savedDecision, DecisionFilterOff, StringComparison.OrdinalIgnoreCase);
             }
 
-            ShowChatModelsStatus(models.Count == 0
-                ? "No models found. Install one with ollama pull <model>."
-                : hasCapabilities && chatModels.Count == 0
-                    ? "No chat-capable models found. Install one with ollama pull <model>."
-                    : hasCapabilities && embeddingModels.Count == 0
-                        ? $"{chatModels.Count} chat model{(chatModels.Count == 1 ? string.Empty : "s")} available · no embedding model found. Install one with ollama pull <model>."
-                        : $"{chatModels.Count} chat model{(chatModels.Count == 1 ? string.Empty : "s")} available · {embeddingModels.Count} embedding model{(embeddingModels.Count == 1 ? string.Empty : "s")} · {decisionModels.Count} decision model{(decisionModels.Count == 1 ? string.Empty : "s")} · {models.Count} installed. Pick a chat model and an index model; decision relevance filtering is optional.");
+            int totalModels = chatModels.Count + embeddingModels.Count + decisionModels.Count;
+            if (errors.Count > 0)
+            {
+                ShowChatModelsStatus($"{chatModels.Count} chat · {embeddingModels.Count} embedding · {decisionModels.Count} decision models loaded. {string.Join(" · ", errors)}");
+            }
+            else
+            {
+                ShowChatModelsStatus(totalModels == 0
+                    ? "No models found. Check the provider endpoint and API key, or enter a model name in Settings → Chat."
+                    : $"{chatModels.Count} chat model{(chatModels.Count == 1 ? string.Empty : "s")} · {embeddingModels.Count} embedding model{(embeddingModels.Count == 1 ? string.Empty : "s")} · {decisionModels.Count} decision model{(decisionModels.Count == 1 ? string.Empty : "s")}. Pick a chat model and an index model; decision relevance filtering is optional.");
+            }
         }
         finally
         {
             _suppressChatModelPresetApply = false;
         }
 
-        // If the saved model is not installed and the picker fell back to another one, treat
+        // If the saved model is unavailable and the picker fell back to another one, treat
         // that fallback as the active selection and apply its preset.
         bool chatFallback = false;
-        if (ChatModelBox.SelectedItem is string actualModel
-            && !string.Equals(actualModel, _recentFiles.State.ChatModel, StringComparison.OrdinalIgnoreCase))
+        string previousChat = !string.IsNullOrWhiteSpace(_recentFiles.State.Llm?.Model)
+            ? _recentFiles.State.Llm.Model
+            : _recentFiles.State.ChatModel;
+        if (ChatModelBox.SelectedItem is string actualModel &&
+            !string.Equals(actualModel, previousChat, StringComparison.OrdinalIgnoreCase))
         {
             _recentFiles.State.ChatModel = actualModel;
+            AiConfiguration.GetSettings(_recentFiles.State, AiRole.Llm).Model = actualModel;
             chatFallback = true;
         }
         bool embeddingFallback = false;
-        if (ChatEmbeddingModelBox.SelectedItem is string actualEmbedding
-            && !string.Equals(actualEmbedding, _recentFiles.State.ChatEmbeddingModel, StringComparison.OrdinalIgnoreCase))
+        string previousEmbedding = !string.IsNullOrWhiteSpace(_recentFiles.State.Embedding?.Model)
+            ? _recentFiles.State.Embedding.Model
+            : _recentFiles.State.ChatEmbeddingModel;
+        if (ChatEmbeddingModelBox.SelectedItem is string actualEmbedding &&
+            !string.Equals(actualEmbedding, previousEmbedding, StringComparison.OrdinalIgnoreCase))
         {
             _recentFiles.State.ChatEmbeddingModel = actualEmbedding;
+            AiConfiguration.GetSettings(_recentFiles.State, AiRole.Embedding).Model = actualEmbedding;
             embeddingFallback = true;
         }
 
@@ -3718,6 +4060,20 @@ public partial class MainWindow : Window
         return lower.Contains("embed") || lower.Contains("bge") || lower.Contains("nomic") ||
                lower.Contains("mxbai") || lower.Contains("minilm") || lower.Contains("snowflake") ||
                lower.Contains("gte-") || lower.StartsWith("e5") || lower.Contains("/e5");
+    }
+
+    /// <summary>
+    /// Ollama reports a "tools" capability for tool-capable models. Unknown capabilities are
+    /// treated as tool-capable so the runtime fallback can decide; other providers are attempted
+    /// directly and fall back if their endpoint rejects tools.
+    /// </summary>
+    private bool SupportsToolCalling(string model, AiRuntimeConfig config)
+    {
+        if (config.Provider is not (AiProviders.Ollama or AiProviders.OllamaCloud)) return true;
+        if (_chatModelCapabilities.TryGetValue(model, out var capabilities) && capabilities.Count > 0)
+            return capabilities.Any(capability =>
+                string.Equals(capability, "tools", StringComparison.OrdinalIgnoreCase));
+        return true;
     }
 
     private async void LoadChatModels_Click(object sender, RoutedEventArgs e)
@@ -3806,32 +4162,67 @@ public partial class MainWindow : Window
         ChatSettingsToggle.IsChecked = true;
     }
 
-    private bool TryValidateChatSettings(out string endpoint, out string chatModel, out string embeddingModel)
+    private bool TryValidateChatSettings(out AiRuntimeConfig chatConfig, out AiRuntimeConfig embeddingConfig)
     {
-        endpoint = ChatEndpointBox.Text.Trim();
-        chatModel = GetSelectedChatModel();
-        embeddingModel = GetSelectedChatEmbeddingModel();
+        chatConfig = default!;
+        embeddingConfig = default!;
 
         if (!HasActiveDocument)
         {
             ShowChatModelsStatus("Open a PDF or Markdown file first.");
             return false;
         }
-        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out _))
+
+        // The quick-panel Server field continues to edit the shared Ollama endpoint for local Ollama.
+        var llmProbe = ResolveEffectiveConfig(AiRole.Llm, ChatEndpointBox.Text);
+        if (llmProbe.Provider == AiProviders.Ollama)
         {
-            ShowChatModelsStatus("Enter a valid Ollama URL.");
-            ShowChatSetupPanel();
-            return false;
+            string boxEndpoint = ChatEndpointBox.Text.Trim().TrimEnd('/');
+            if (!Uri.TryCreate(boxEndpoint, UriKind.Absolute, out _))
+            {
+                ShowChatModelsStatus("Enter a valid Ollama URL.");
+                ShowChatSetupPanel();
+                return false;
+            }
+            if (!string.Equals(_recentFiles.State.OllamaEndpoint, boxEndpoint, StringComparison.OrdinalIgnoreCase))
+            {
+                _recentFiles.State.OllamaEndpoint = boxEndpoint;
+                if (!string.Equals(OllamaEndpointBox.Text, boxEndpoint, StringComparison.Ordinal))
+                    OllamaEndpointBox.Text = boxEndpoint;
+            }
         }
+
+        string chatModel = GetSelectedChatModel();
+        string embeddingModel = GetSelectedChatEmbeddingModel();
+        chatConfig = ResolveEffectiveConfig(AiRole.Llm, ChatEndpointBox.Text);
+        embeddingConfig = ResolveEffectiveConfig(AiRole.Embedding, ChatEndpointBox.Text);
+
         if (string.IsNullOrWhiteSpace(chatModel))
         {
-            ShowChatModelsStatus("Choose a chat model, or click Load to fetch installed models.");
+            ShowChatModelsStatus("Choose a chat model, or click Load to fetch models from the selected provider.");
             ShowChatSetupPanel();
             return false;
         }
         if (string.IsNullOrWhiteSpace(embeddingModel))
         {
             ShowChatModelsStatus("Choose an embedding model to index the document for retrieval.");
+            ShowChatSetupPanel();
+            return false;
+        }
+
+        chatConfig = chatConfig with { Model = chatModel.Trim() };
+        embeddingConfig = embeddingConfig with { Model = embeddingModel.Trim() };
+        string? chatError = AiConfiguration.Validate(chatConfig);
+        if (chatError is not null)
+        {
+            ShowChatModelsStatus(chatError);
+            ShowChatSetupPanel();
+            return false;
+        }
+        string? embeddingError = AiConfiguration.Validate(embeddingConfig);
+        if (embeddingError is not null)
+        {
+            ShowChatModelsStatus(embeddingError);
             ShowChatSetupPanel();
             return false;
         }
@@ -3846,7 +4237,10 @@ public partial class MainWindow : Window
         string question = ChatInputBox.Text.Trim();
         if (question.Length == 0) return;
 
-        if (!TryValidateChatSettings(out string endpoint, out string chatModel, out string embeddingModel)) return;
+        if (!TryValidateChatSettings(out AiRuntimeConfig chatConfig, out AiRuntimeConfig embeddingConfig)) return;
+        string endpoint = chatConfig.Provider == AiProviders.Ollama ? chatConfig.Endpoint : _recentFiles.State.OllamaEndpoint;
+        string chatModel = chatConfig.Model;
+        string embeddingModel = embeddingConfig.Model;
 
         // Sending without answering the inline scope prompt defaults to the entire PDF.
         if (!_activeChatSession.ScopeChosen)
@@ -3870,11 +4264,14 @@ public partial class MainWindow : Window
             : _chatDocumentIsMarkdown ? "Entire Markdown document" : "Entire PDF";
         RefreshChatScopeUi(askIfNeeded: false);
 
-        _recentFiles.State.OllamaEndpoint = endpoint;
         _recentFiles.State.ChatModel = chatModel;
         _recentFiles.State.ChatEmbeddingModel = embeddingModel;
+        AiConfiguration.GetSettings(_recentFiles.State, AiRole.Llm).Model = chatModel;
+        AiConfiguration.GetSettings(_recentFiles.State, AiRole.Embedding).Model = embeddingModel;
         _recentFiles.Save();
-        if (!string.Equals(OllamaEndpointBox.Text, endpoint, StringComparison.Ordinal)) OllamaEndpointBox.Text = endpoint;
+        if (chatConfig.Provider == AiProviders.Ollama &&
+            !string.Equals(OllamaEndpointBox.Text, chatConfig.Endpoint, StringComparison.Ordinal))
+            OllamaEndpointBox.Text = chatConfig.Endpoint;
 
         var chatSettings = (_recentFiles.State.Chat ?? new ChatSettings()).Clone();
         chatSettings.Normalize();
@@ -3930,112 +4327,72 @@ public partial class MainWindow : Window
                 }
             });
 
-            List<RetrievedPassage> retrieved = await _ollamaEmbeddings.RetrieveScoredPassagesAsync(
-                source, question, endpoint, embeddingModel, chatSettings.RetrievedPassages, token, progress);
-            ChatIndexProgressPanel.Visibility = Visibility.Collapsed;
-            token.ThrowIfCancellationRequested();
-
-            if (retrieved.Count == 0)
-            {
-                assistant.Text = "I couldn't find any selectable text in this document to chat about. If this is a scanned PDF, try one with a text layer.";
-                return;
-            }
-
-            string decisionModel = (_recentFiles.State.ChatDecisionModel ?? string.Empty).Trim();
+            var decisionConfig = ResolveEffectiveConfig(AiRole.Decision, ChatEndpointBox.Text);
+            string decisionModel = (decisionConfig.Model ?? string.Empty).Trim();
             bool decisionEnabled = _recentFiles.State.DecisionModelEnabled && decisionModel.Length > 0;
             double threshold = Math.Clamp(
                 _recentFiles.State.DecisionRelevanceThreshold,
                 ChatModelPresets.MinDecisionRelevanceThreshold,
                 ChatModelPresets.MaxDecisionRelevanceThreshold);
-            IReadOnlyList<PassageRelevance>? decisionScores = null;
-            bool decisionApplied = false;
-            string? decisionError = null;
-            IReadOnlyList<RetrievedPassage> eligible = retrieved;
-            List<int> eligibleSourceIndices = Enumerable.Range(0, retrieved.Count).ToList();
-
-            if (decisionEnabled)
-            {
-                ChatIndexProgressPanel.Visibility = Visibility.Visible;
-                ChatIndexProgressTitle.Text = "Checking relevance";
-                ChatIndexProgressText.Text = $"Asking {decisionModel} which excerpts help answer your question…";
-                ChatIndexProgressBar.IsIndeterminate = true;
-                try
-                {
-                    var scores = await _ollamaDecision.ScoreRelevanceAsync(
-                        endpoint, decisionModel, question,
-                        retrieved.Select(item => item.Passage).ToList(), token);
-                    token.ThrowIfCancellationRequested();
-                    decisionScores = scores;
-                    decisionApplied = true;
-                    var kept = new List<RetrievedPassage>();
-                    var keptSourceIndices = new List<int>();
-                    for (int i = 0; i < retrieved.Count && i < scores.Count; i++)
-                    {
-                        if (scores[i].Relevance < threshold) continue;
-                        kept.Add(retrieved[i]);
-                        keptSourceIndices.Add(i);
-                    }
-                    if (kept.Count == 0)
-                    {
-                        ChatIndexProgressPanel.Visibility = Visibility.Collapsed;
-                        assistant.Inspection = BuildChatInspection(
-                            chatModel, embeddingModel, retrieved, decisionEnabled, decisionModel, threshold,
-                            decisionApplied, decisionScores, decisionError,
-                            new Dictionary<int, string>(), null, _chatDocumentIsMarkdown, history.Count, chatSettings, scopeLabel);
-                        assistant.Text =
-                            $"I couldn't find any excerpts that {decisionModel} judged relevant to this question " +
-                            $"at the current {threshold:0.00} threshold. Try rephrasing the question or lowering the " +
-                            "relevance threshold in Settings → Chat.";
-                        return;
-                    }
-                    eligible = kept;
-                    eligibleSourceIndices = keptSourceIndices;
-                }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    // Decision filtering is optional: if the model or server cannot score, keep the
-                    // retrieved excerpts so chat still answers instead of failing outright.
-                    decisionScores = null;
-                    decisionApplied = false;
-                    decisionError = ex.Message;
-                    eligible = retrieved;
-                    eligibleSourceIndices = Enumerable.Range(0, retrieved.Count).ToList();
-                }
-                ChatIndexProgressPanel.Visibility = Visibility.Collapsed;
-            }
 
             string promptDocumentTitle = Path.GetFileNameWithoutExtension(_chatDocumentPath ?? "document");
             if (scopedSection is not null)
                 promptDocumentTitle = $"{promptDocumentTitle} — {scopedSection.Title}";
-            var prompt = DocumentChatPromptBuilder.BuildWithSelection(
-                question, eligible.Select(item => item.Passage).ToList(), history,
-                promptDocumentTitle,
-                _chatDocumentIsMarkdown,
-                chatSettings.ContextChars,
-                chatSettings.ExtraInstructions,
-                chatSettings.PrefixExcerptTitles);
 
-            // Map prompt-included passages (indexed within the eligible list) back to the original
-            // retrieved order so rejected/over-budget chunks can still be inspected.
-            var sentTextByRetrievedIndex = new Dictionary<int, string>();
-            for (int i = 0; i < prompt.IncludedPassages.Count; i++)
+            var agent = new DocumentChatAgent(_aiChat, _aiEmbeddings, _aiDecision);
+            var request = new ChatAgentRequest
             {
-                int eligibleIndex = prompt.IncludedPassageIndices is { } indices && i < indices.Count ? indices[i] : i;
-                if (eligibleIndex < 0 || eligibleIndex >= eligibleSourceIndices.Count) continue;
-                sentTextByRetrievedIndex[eligibleSourceIndices[eligibleIndex]] = prompt.IncludedPassages[i].Text;
+                ChatConfig = chatConfig,
+                EmbeddingConfig = embeddingConfig,
+                DecisionConfig = decisionConfig,
+                DecisionEnabled = decisionEnabled,
+                DecisionThreshold = threshold,
+                Source = source,
+                Question = question,
+                DocumentTitle = promptDocumentTitle,
+                IsMarkdown = _chatDocumentIsMarkdown,
+                History = history,
+                Settings = chatSettings,
+                ToolCallingSupported = SupportsToolCalling(chatModel, chatConfig),
+                IndexProgress = progress,
+                OnStatus = status =>
+                {
+                    if (!_chatBusy || token.IsCancellationRequested) return;
+                    ChatIndexProgressPanel.Visibility = Visibility.Collapsed;
+                    if (answer.Length == 0) assistant.Text = status;
+                },
+                OnTextDelta = delta =>
+                {
+                    if (!_chatBusy || token.IsCancellationRequested) return;
+                    ChatIndexProgressPanel.Visibility = Visibility.Collapsed;
+                    answer.Append(delta);
+                    assistant.Text = answer.ToString();
+                }
+            };
+
+            ChatAgentResult result = await agent.RunAsync(request, token);
+            ChatIndexProgressPanel.Visibility = Visibility.Collapsed;
+            token.ThrowIfCancellationRequested();
+
+            if (result.Chunks.Count == 0 && result.Answer.Length == 0)
+            {
+                assistant.Text = "I couldn't find any selectable text in this document to chat about. If this is a scanned PDF, try one with a text layer.";
+                return;
             }
 
             assistant.Inspection = BuildChatInspection(
-                chatModel, embeddingModel, retrieved, decisionEnabled, decisionModel, threshold,
-                decisionApplied, decisionScores, decisionError,
-                sentTextByRetrievedIndex, prompt, _chatDocumentIsMarkdown, history.Count, chatSettings, scopeLabel);
+                $"{chatConfig.ProviderDisplayName} · {chatModel}",
+                $"{embeddingConfig.ProviderDisplayName} · {embeddingModel}",
+                result,
+                decisionEnabled,
+                decisionModel,
+                threshold,
+                history.Count,
+                chatSettings,
+                scopeLabel);
 
             var seenPages = new HashSet<int>();
-            foreach (var passage in prompt.IncludedPassages)
+            foreach (var passage in result.IncludedPassages)
             {
                 if (!seenPages.Add(passage.PageIndex)) continue;
                 string label = _chatDocumentIsMarkdown ? "Document" : $"p. {passage.PageIndex + 1}";
@@ -4043,18 +4400,11 @@ public partial class MainWindow : Window
             }
             assistant.NotifySourcesChanged();
 
-            assistant.Text = "Writing an answer…";
-            // Document Q&A wants the answer, not a visible reasoning trace: thinking adds many
-            // seconds before the first token and can consume the whole budget on smaller models.
-            await foreach (string delta in _ollamaChat.StreamChatAsync(
-                endpoint, chatModel, prompt.Messages, token,
-                think: chatSettings.ThinkingEnabled,
-                temperature: chatSettings.Temperature))
-            {
-                answer.Append(delta);
+            if (result.Answer.Length > 0)
+                assistant.Text = result.Answer;
+            else if (answer.Length > 0)
                 assistant.Text = answer.ToString();
-            }
-            if (answer.Length == 0)
+            else
                 assistant.Text = "The model returned an empty answer. Try rephrasing your question.";
         }
         catch (OperationCanceledException)
@@ -4069,9 +4419,9 @@ public partial class MainWindow : Window
             assistant.Text = ex switch
             {
                 HttpRequestException { StatusCode: { } status } =>
-                    $"Ollama returned HTTP {(int)status}. Check that the selected chat and embedding models are installed.",
+                    $"{chatConfig.ProviderDisplayName} returned HTTP {(int)status}. Check the selected models, endpoint, and API key.",
                 HttpRequestException =>
-                    "Could not reach Ollama. Check that it is running and that the server URL is correct.",
+                    $"Could not reach {chatConfig.ProviderDisplayName}. Check the endpoint, network connection, and API key.",
                 _ => ex.Message
             };
         }
@@ -4092,73 +4442,50 @@ public partial class MainWindow : Window
     private static ChatResponseInspection BuildChatInspection(
         string chatModel,
         string embeddingModel,
-        IReadOnlyList<RetrievedPassage> retrieved,
+        ChatAgentResult result,
         bool decisionEnabled,
         string decisionModel,
         double decisionThreshold,
-        bool decisionApplied,
-        IReadOnlyList<PassageRelevance>? decisionScores,
-        string? decisionError,
-        IReadOnlyDictionary<int, string> sentTextByRetrievedIndex,
-        DocumentChatPromptBuilder.ChatPromptResult? prompt,
-        bool isMarkdown,
         int historyCount,
         ChatSettings settings,
         string scopeLabel)
     {
-        var chunks = new List<ChatContextChunk>(retrieved.Count);
-        for (int i = 0; i < retrieved.Count; i++)
-        {
-            var item = retrieved[i];
-            double? relevance = decisionApplied && decisionScores is not null && i < decisionScores.Count
-                ? decisionScores[i].Relevance
-                : null;
-            bool? approved = relevance is double value ? value >= decisionThreshold : null;
-            bool sent = sentTextByRetrievedIndex.TryGetValue(i, out string? sentText);
-            chunks.Add(new ChatContextChunk
-            {
-                Order = i + 1,
-                PageIndex = item.Passage.PageIndex,
-                PageLabel = isMarkdown ? "Document" : $"p. {item.Passage.PageIndex + 1}",
-                Title = item.Passage.Title ?? string.Empty,
-                Text = item.Passage.Text,
-                SentText = sentText ?? string.Empty,
-                IncludedInPrompt = sent,
-                DenseSimilarity = item.DenseSimilarity,
-                DenseRank = item.DenseRank,
-                LexicalScore = item.LexicalScore,
-                LexicalRank = item.LexicalRank,
-                FusedScore = item.FusedScore,
-                DecisionRelevance = relevance,
-                DecisionApproved = approved,
-                DecisionThreshold = decisionEnabled ? decisionThreshold : null
-            });
-        }
-
-        var promptMessages = prompt?.Messages
-            .Select(message => new ChatPromptMessageInfo(message.Role, message.Content))
-            .ToList() ?? new List<ChatPromptMessageInfo>();
-        int contextUsed = prompt?.IncludedPassages.Sum(passage => passage.Text.Length) ?? 0;
+        var promptMessages = result.PromptMessages
+            .Select(message => new ChatPromptMessageInfo(
+                message.Role,
+                message.Content,
+                message.ToolCalls is { Count: > 0 } ? DescribeToolCalls(message.ToolCalls) : null))
+            .ToList();
         return new ChatResponseInspection
         {
             ChatModel = chatModel,
             EmbeddingModel = embeddingModel,
-            RetrievedCount = retrieved.Count,
+            RetrievedCount = result.Chunks.Count,
             RequestedPassages = settings.RetrievedPassages,
-            SentCount = chunks.Count(chunk => chunk.IncludedInPrompt),
-            ContextUsedChars = contextUsed,
+            SentCount = result.Chunks.Count(chunk => chunk.IncludedInPrompt),
+            ContextUsedChars = result.ContextUsedChars,
             ContextBudgetChars = settings.ContextChars,
             HistoryMessageCount = historyCount,
             DecisionEnabled = decisionEnabled,
-            DecisionApplied = decisionApplied,
+            DecisionApplied = result.DecisionApplied,
             DecisionModel = decisionModel,
             DecisionThreshold = decisionThreshold,
-            DecisionError = decisionError,
+            DecisionError = result.DecisionError,
             ScopeLabel = scopeLabel,
-            Chunks = chunks,
+            Agentic = true,
+            ToolCallCount = result.ToolCallCount,
+            ToolQueries = result.ToolQueries,
+            FallbackUsed = result.FallbackUsed,
+            FallbackReason = result.FallbackReason,
+            Chunks = result.Chunks,
             PromptMessages = promptMessages
         };
     }
+
+    private static string DescribeToolCalls(IReadOnlyList<ChatToolCall> calls) =>
+        string.Join(", ", calls.Select(call => call.ArgumentsJson.Length <= 120
+            ? $"{call.Name}({call.ArgumentsJson})"
+            : $"{call.Name}({call.ArgumentsJson[..120]}…)"));
 
     private static string BuildPassageTooltip(DocumentPassage passage)
     {

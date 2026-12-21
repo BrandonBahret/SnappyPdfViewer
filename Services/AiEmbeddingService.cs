@@ -11,8 +11,8 @@ using SnappyPdfViewer.Models;
 
 namespace SnappyPdfViewer.Services;
 
-/// <summary>Indexes coherent PDF passages with Ollama embeddings and combines semantic and lexical ranking.</summary>
-public sealed class OllamaEmbeddingService
+/// <summary>Indexes coherent PDF passages with provider embeddings and combines semantic and lexical ranking.</summary>
+public sealed class AiEmbeddingService
 {
     // v4: Markdown sources drop fenced/indented code blocks before chunking, invalidating old caches.
     private const string ChunkerVersion = "paragraph-1400-180-v4";
@@ -27,26 +27,22 @@ public sealed class OllamaEmbeddingService
         "SnappyPdfViewer", "embeddings");
     private readonly ConcurrentDictionary<string, DocumentIndex> _documentIndex = new(StringComparer.OrdinalIgnoreCase);
 
-    public async Task<List<string>> GetModelsAsync(string endpoint, CancellationToken token = default)
+    public async Task<List<string>> GetModelsAsync(AiRuntimeConfig config, CancellationToken token = default)
     {
-        endpoint = endpoint.Trim().TrimEnd('/');
-        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var baseUri))
-            throw new InvalidOperationException("Enter a valid Ollama URL.");
-
-        using var response = await Client.GetAsync(new Uri(baseUri, "/api/tags"), token);
-        response.EnsureSuccessStatusCode();
-        var result = await response.Content.ReadFromJsonAsync<ModelsResponse>(cancellationToken: token)
-            ?? throw new InvalidOperationException("Ollama returned an empty model list.");
-        return result.Models.Select(model => model.Name).Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
+        var descriptors = await AiModelCatalog.GetModelsAsync(config, token);
+        return AiModelCatalog.FilterForRole(descriptors, AiRole.Embedding)
+            .Select(model => model.Name)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
-    public async Task<List<SearchHit>> SearchAsync(IDocumentTextSource source, string query, string endpoint, string model, CancellationToken token, IProgress<EmbeddingProgress>? progress = null)
+    public async Task<List<SearchHit>> SearchAsync(IDocumentTextSource source, string query, AiRuntimeConfig config, CancellationToken token, IProgress<EmbeddingProgress>? progress = null)
     {
-        var (index, baseUri) = await EnsureIndexAsync(source, endpoint, model, token, progress);
+        var index = await EnsureIndexAsync(source, config, token, progress);
         if (index.Passages.Count == 0) return new();
         token.ThrowIfCancellationRequested();
-        var queryVector = await EmbedQueryAsync(baseUri, model, query, token);
+        var queryVector = await EmbedQueryAsync(config, query, token);
 
         // Ranking scans every passage and tokenizes all text. Keep it off the UI thread so large
         // indexes never stall rendering or input while a semantic query is answered.
@@ -57,9 +53,9 @@ public sealed class OllamaEmbeddingService
     /// Retrieves the most relevant document passages for a chat question. Reuses the exact same
     /// chunking, embedding cache, and hybrid ranking pipeline as semantic search.
     /// </summary>
-    public async Task<List<DocumentPassage>> RetrievePassagesAsync(IDocumentTextSource source, string query, string endpoint, string model, int maxPassages, CancellationToken token, IProgress<EmbeddingProgress>? progress = null)
+    public async Task<List<DocumentPassage>> RetrievePassagesAsync(IDocumentTextSource source, string query, AiRuntimeConfig config, int maxPassages, CancellationToken token, IProgress<EmbeddingProgress>? progress = null)
     {
-        var scored = await RetrieveScoredPassagesAsync(source, query, endpoint, model, maxPassages, token, progress);
+        var scored = await RetrieveScoredPassagesAsync(source, query, config, maxPassages, token, progress);
         return scored.Select(item => item.Passage).ToList();
     }
 
@@ -67,41 +63,42 @@ public sealed class OllamaEmbeddingService
     /// Same retrieval pipeline as <see cref="RetrievePassagesAsync"/>, but keeps the dense,
     /// lexical, and fused scores so the chat UI can show why each chunk was chosen.
     /// </summary>
-    public async Task<List<RetrievedPassage>> RetrieveScoredPassagesAsync(IDocumentTextSource source, string query, string endpoint, string model, int maxPassages, CancellationToken token, IProgress<EmbeddingProgress>? progress = null)
+    public async Task<List<RetrievedPassage>> RetrieveScoredPassagesAsync(IDocumentTextSource source, string query, AiRuntimeConfig config, int maxPassages, CancellationToken token, IProgress<EmbeddingProgress>? progress = null)
     {
         if (maxPassages <= 0) return new();
-        var (index, baseUri) = await EnsureIndexAsync(source, endpoint, model, token, progress);
+        var index = await EnsureIndexAsync(source, config, token, progress);
         if (index.Passages.Count == 0) return new();
         token.ThrowIfCancellationRequested();
-        var queryVector = await EmbedQueryAsync(baseUri, model, query, token);
+        var queryVector = await EmbedQueryAsync(config, query, token);
         return await Task.Run(() => RankPassages(index, query, queryVector, token, maxPassages), token);
     }
 
-    private async Task<(DocumentIndex Index, Uri BaseUri)> EnsureIndexAsync(IDocumentTextSource source, string endpoint, string model, CancellationToken token, IProgress<EmbeddingProgress>? progress)
+    private async Task<DocumentIndex> EnsureIndexAsync(IDocumentTextSource source, AiRuntimeConfig config, CancellationToken token, IProgress<EmbeddingProgress>? progress)
     {
-        endpoint = endpoint.Trim().TrimEnd('/');
-        model = model.Trim();
-        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var baseUri) || string.IsNullOrWhiteSpace(model))
-            throw new InvalidOperationException("Enter a valid Ollama URL and embedding model.");
+        string? validation = AiConfiguration.Validate(config);
+        if (validation is not null) throw new InvalidOperationException(validation);
+        string model = config.Model;
+        string cacheIdentity = GetCacheIdentity(config);
+        string endpointKey = $"{config.Provider}|{config.Endpoint.TrimEnd('/')}";
 
         var fileInfo = source.FilePath is not null ? new FileInfo(source.FilePath) : null;
         string documentTitle = Path.GetFileNameWithoutExtension(source.FilePath ?? "Document");
         if (string.IsNullOrWhiteSpace(documentTitle)) documentTitle = "Document";
         string scopeSuffix = string.IsNullOrEmpty(source.ScopeKey) ? string.Empty : $"|scope:{source.ScopeKey}";
-        string indexKey = $"{ChunkerVersion}|{endpoint}|{source.FilePath}|{fileInfo?.Length}|{fileInfo?.LastWriteTimeUtc.Ticks}|{model}{scopeSuffix}";
+        string indexKey = $"{ChunkerVersion}|{endpointKey}|{config.Model}|{config.Dimensions}|{source.FilePath}|{fileInfo?.Length}|{fileInfo?.LastWriteTimeUtc.Ticks}{scopeSuffix}";
 
         if (_documentIndex.TryGetValue(indexKey, out var existing))
         {
             progress?.Report(new("Index ready", 1, 1, "Your document is already mapped. Finding the best passages…"));
-            return (existing, baseUri);
+            return existing;
         }
 
-        var cacheInfo = TryGetCacheInfo(source, model);
+        var cacheInfo = TryGetCacheInfo(source, cacheIdentity);
         CachedIndex? cached = null;
         if (cacheInfo is { } cache)
         {
             progress?.Report(new("Checking saved index", 0, 0, $"Looking for saved {model} embeddings for this document…"));
-            cached = await Task.Run(() => TryLoadCachedIndex(cache.CachePath, model, cache.FullPath, cache.FileInfo), token);
+            cached = await Task.Run(() => TryLoadCachedIndex(cache.CachePath, cacheIdentity, cache.FullPath, cache.FileInfo), token);
         }
 
         DocumentIndex index;
@@ -110,7 +107,7 @@ public sealed class OllamaEmbeddingService
             index = new DocumentIndex(cached.Passages, cached.Vectors);
             _documentIndex[indexKey] = index;
             progress?.Report(new("Index ready", cached.Passages.Count, cached.Passages.Count, "Loaded saved embeddings. Finding the best passages…"));
-            return (index, baseUri);
+            return index;
         }
 
         progress?.Report(new("Reading pages", 0, source.PageCount, "Collecting text from your document…"));
@@ -120,7 +117,7 @@ public sealed class OllamaEmbeddingService
             index = new DocumentIndex(passages, new List<float[]>());
             _documentIndex[indexKey] = index;
             progress?.Report(new("Index ready", 0, 0, "No selectable text was found in this document."));
-            return (index, baseUri);
+            return index;
         }
 
         var vectors = new List<float[]>(passages.Count);
@@ -147,27 +144,24 @@ public sealed class OllamaEmbeddingService
                 token.ThrowIfCancellationRequested();
                 var inputs = passages.Skip(i).Take(batchSize)
                     .Select(p => p.EmbeddingText).ToArray();
-                using var response = await Client.PostAsJsonAsync(new Uri(baseUri, "/api/embed"), new EmbedRequest(model, inputs, Truncate: false), token);
-                response.EnsureSuccessStatusCode();
-                var result = await response.Content.ReadFromJsonAsync<EmbedResponse>(cancellationToken: token)
-                    ?? throw new InvalidOperationException("Ollama returned an empty embedding response.");
-                if (result.Embeddings.Count != inputs.Length)
-                    throw new InvalidOperationException("Ollama returned an incomplete embedding batch.");
-                foreach (var vector in result.Embeddings)
+                var batch = await EmbedBatchAsync(config, inputs, token);
+                if (batch.Count != inputs.Length)
+                    throw new InvalidOperationException($"{config.ProviderDisplayName} returned an incomplete embedding batch.");
+                foreach (var vector in batch)
                 {
                     if (vector is null || vector.Length == 0)
-                        throw new InvalidOperationException("Ollama returned an empty embedding vector.");
+                        throw new InvalidOperationException($"{config.ProviderDisplayName} returned an empty embedding vector.");
                     if (dimension == 0) dimension = vector.Length;
                     else if (vector.Length != dimension)
-                        throw new InvalidOperationException("Ollama returned embeddings with inconsistent dimensions.");
+                        throw new InvalidOperationException($"{config.ProviderDisplayName} returned embeddings with inconsistent dimensions.");
                 }
-                vectors.AddRange(result.Embeddings);
+                vectors.AddRange(batch);
                 progress?.Report(new("Teaching the model", vectors.Count, passages.Count, $"Giving {model} the gist · {vectors.Count:N0} of {passages.Count:N0} passages"));
 
                 if (cacheInfo is { } saveTarget && (vectors.Count - lastSavedCount >= checkpointEveryChunks || vectors.Count == passages.Count))
                 {
                     lastSavedCount = vectors.Count;
-                    await SaveCachedIndexAsync(saveTarget.CachePath, model, saveTarget.FullPath, saveTarget.FileInfo,
+                    await SaveCachedIndexAsync(saveTarget.CachePath, cacheIdentity, saveTarget.FullPath, saveTarget.FileInfo,
                         passages, passages.Count, vectors, vectors.Count);
                 }
             }
@@ -176,31 +170,129 @@ public sealed class OllamaEmbeddingService
         {
             // Keep whatever chunks were already embedded so the next search or chat can resume.
             if (cacheInfo is { } saveTarget && vectors.Count > lastSavedCount)
-                await SaveCachedIndexAsync(saveTarget.CachePath, model, saveTarget.FullPath, saveTarget.FileInfo,
+                await SaveCachedIndexAsync(saveTarget.CachePath, cacheIdentity, saveTarget.FullPath, saveTarget.FileInfo,
                     passages, passages.Count, vectors, vectors.Count);
             throw;
         }
 
-        if (vectors.Count != passages.Count) throw new InvalidOperationException("Ollama returned an incomplete document index.");
+        if (vectors.Count != passages.Count) throw new InvalidOperationException($"{config.ProviderDisplayName} returned an incomplete document index.");
         if (cacheInfo is { } finalTarget && vectors.Count > lastSavedCount)
-            await SaveCachedIndexAsync(finalTarget.CachePath, model, finalTarget.FullPath, finalTarget.FileInfo,
+            await SaveCachedIndexAsync(finalTarget.CachePath, cacheIdentity, finalTarget.FullPath, finalTarget.FileInfo,
                 passages, passages.Count, vectors, vectors.Count);
         index = new DocumentIndex(passages, vectors);
         _documentIndex[indexKey] = index;
         progress?.Report(new("Index ready", passages.Count, passages.Count, "Document mapped. Finding the best passages…"));
-        return (index, baseUri);
+        return index;
     }
 
-    private static async Task<float[]> EmbedQueryAsync(Uri baseUri, string model, string query, CancellationToken token)
+    private static string GetCacheIdentity(AiRuntimeConfig config)
     {
-        // Embed passages and queries as plain text. EmbeddingGemma's documented title/task prompt
-        // prefixes measurably lowered top-1 page accuracy in the hybrid (dense + BM25) ranking used
-        // here, so no model-specific prefixes are applied.
-        using var queryResponse = await Client.PostAsJsonAsync(new Uri(baseUri, "/api/embed"), new EmbedRequest(model, new[] { query }, Truncate: false), token);
-        queryResponse.EnsureSuccessStatusCode();
-        var queryResult = await queryResponse.Content.ReadFromJsonAsync<EmbedResponse>(cancellationToken: token)
-            ?? throw new InvalidOperationException("Ollama returned an empty query embedding.");
-        return queryResult.Embeddings.FirstOrDefault() ?? throw new InvalidOperationException("Ollama returned no query vector.");
+        string dimensions = config.Dimensions is int d ? $"|dims:{d}" : string.Empty;
+        if (config.Provider == AiProviders.Ollama && string.IsNullOrEmpty(dimensions))
+            return config.Model;
+        return $"{config.Provider}|{config.Endpoint.TrimEnd('/')}|{config.Model}{dimensions}";
+    }
+
+    private static async Task<float[]> EmbedQueryAsync(AiRuntimeConfig config, string query, CancellationToken token)
+    {
+        // Embed passages and queries as plain text (no model-specific prefixes) to match the
+        // benchmarked hybrid (dense + BM25) ranking used here.
+        var batch = await EmbedBatchAsync(config, new[] { query }, token);
+        return batch.FirstOrDefault() ?? throw new InvalidOperationException($"{config.ProviderDisplayName} returned no query vector.");
+    }
+
+    private static async Task<List<float[]>> EmbedBatchAsync(AiRuntimeConfig config, string[] inputs, CancellationToken token)
+    {
+        if (inputs.Length == 0) return new List<float[]>();
+        return config.Provider switch
+        {
+            AiProviders.Ollama or AiProviders.OllamaCloud => await EmbedOllamaAsync(config, inputs, token),
+            AiProviders.OpenAiCompatible => await EmbedOpenAiAsync(config, inputs, token),
+            AiProviders.Google => await EmbedGoogleAsync(config, inputs, token),
+            _ => throw new InvalidOperationException($"Unsupported provider: {config.Provider}.")
+        };
+    }
+
+    private static async Task<List<float[]>> EmbedOllamaAsync(AiRuntimeConfig config, string[] inputs, CancellationToken token)
+    {
+        var request = new OllamaEmbedRequest(config.Model, inputs, Truncate: false,
+            Dimensions: config.Dimensions is int d ? d : null);
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, AiModelCatalog.BuildUri(config.Endpoint, "/api/embed"))
+        {
+            Content = JsonContent.Create(request)
+        };
+        AiModelCatalog.AddBearer(httpRequest, config.ApiKey);
+        using var response = await Client.SendAsync(httpRequest, token);
+        if (!response.IsSuccessStatusCode)
+        {
+            string body = await response.Content.ReadAsStringAsync(token);
+            throw new InvalidOperationException(AiHttpErrors.Extract(response, config.ProviderDisplayName, body));
+        }
+        var result = await response.Content.ReadFromJsonAsync<OllamaEmbedResponse>(cancellationToken: token)
+            ?? throw new InvalidOperationException($"{config.ProviderDisplayName} returned an empty embedding response.");
+        return result.Embeddings;
+    }
+
+    private static async Task<List<float[]>> EmbedOpenAiAsync(AiRuntimeConfig config, string[] inputs, CancellationToken token)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["model"] = config.Model,
+            ["input"] = inputs
+        };
+        if (config.Dimensions is int dims) payload["dimensions"] = dims;
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, AiModelCatalog.BuildUri(config.Endpoint, "/embeddings"))
+        {
+            Content = JsonContent.Create(payload)
+        };
+        AiModelCatalog.AddBearer(httpRequest, config.ApiKey);
+        using var response = await Client.SendAsync(httpRequest, token);
+        if (!response.IsSuccessStatusCode)
+        {
+            string body = await response.Content.ReadAsStringAsync(token);
+            throw new InvalidOperationException(AiHttpErrors.Extract(response, config.ProviderDisplayName, body));
+        }
+        var result = await response.Content.ReadFromJsonAsync<OpenAiEmbedResponse>(cancellationToken: token)
+            ?? throw new InvalidOperationException($"{config.ProviderDisplayName} returned an empty embedding response.");
+        return result.Data.OrderBy(item => item.Index).Select(item => item.Embedding).ToList();
+    }
+
+    private static async Task<List<float[]>> EmbedGoogleAsync(AiRuntimeConfig config, string[] inputs, CancellationToken token)
+    {
+        string model = config.Model.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+            ? config.Model
+            : "models/" + config.Model;
+        var requests = inputs.Select(text =>
+        {
+            var item = new Dictionary<string, object?>
+            {
+                ["model"] = model,
+                ["content"] = new Dictionary<string, object?>
+                {
+                    ["parts"] = new[] { new Dictionary<string, string> { ["text"] = text } }
+                }
+            };
+            if (config.Dimensions is int dims) item["outputDimensionality"] = dims;
+            return item;
+        }).ToArray();
+        string normalizedModel = config.Model.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+            ? config.Model["models/".Length..]
+            : config.Model;
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Post,
+            AiModelCatalog.BuildUri(config.Endpoint, $"/models/{Uri.EscapeDataString(normalizedModel)}:batchEmbedContents"))
+        {
+            Content = JsonContent.Create(new Dictionary<string, object?> { ["requests"] = requests })
+        };
+        httpRequest.Headers.TryAddWithoutValidation("x-goog-api-key", config.ApiKey);
+        using var response = await Client.SendAsync(httpRequest, token);
+        if (!response.IsSuccessStatusCode)
+        {
+            string body = await response.Content.ReadAsStringAsync(token);
+            throw new InvalidOperationException(AiHttpErrors.Extract(response, config.ProviderDisplayName, body));
+        }
+        var result = await response.Content.ReadFromJsonAsync<GoogleEmbedResponse>(cancellationToken: token)
+            ?? throw new InvalidOperationException($"{config.ProviderDisplayName} returned an empty embedding response.");
+        return result.Embeddings.Select(item => item.Values.ToArray()).ToList();
     }
 
     private static List<SearchHit> RankIndex(DocumentIndex index, string query, float[] queryVector, CancellationToken token)
@@ -588,10 +680,29 @@ public sealed class OllamaEmbeddingService
     private sealed record Passage(int Page, int Start, string Text, string EmbeddingText, string Title);
     private sealed record DocumentIndex(List<Passage> Passages, List<float[]> Vectors);
     private sealed record CachedIndex(List<Passage> Passages, List<float[]> Vectors, int TotalCount);
-    private sealed record EmbedRequest(string Model, string[] Input, bool Truncate);
-    private sealed class EmbedResponse { [JsonPropertyName("embeddings")] public List<float[]> Embeddings { get; set; } = new(); }
-    private sealed class ModelsResponse { [JsonPropertyName("models")] public List<ModelInfo> Models { get; set; } = new(); }
-    private sealed class ModelInfo { [JsonPropertyName("name")] public string Name { get; set; } = string.Empty; }
+    private sealed record OllamaEmbedRequest(
+        [property: JsonPropertyName("model")] string Model,
+        [property: JsonPropertyName("input")] string[] Input,
+        [property: JsonPropertyName("truncate")] bool Truncate,
+        [property: JsonPropertyName("dimensions"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Dimensions = null);
+    private sealed class OllamaEmbedResponse { [JsonPropertyName("embeddings")] public List<float[]> Embeddings { get; set; } = new(); }
+    private sealed class OpenAiEmbedResponse
+    {
+        [JsonPropertyName("data")] public List<OpenAiEmbedData> Data { get; set; } = new();
+    }
+    private sealed class OpenAiEmbedData
+    {
+        [JsonPropertyName("index")] public int Index { get; set; }
+        [JsonPropertyName("embedding")] public float[] Embedding { get; set; } = Array.Empty<float>();
+    }
+    private sealed class GoogleEmbedResponse
+    {
+        [JsonPropertyName("embeddings")] public List<GoogleEmbedding> Embeddings { get; set; } = new();
+    }
+    private sealed class GoogleEmbedding
+    {
+        [JsonPropertyName("values")] public List<float> Values { get; set; } = new();
+    }
 }
 
 public sealed record EmbeddingProgress(string Stage, int Completed, int Total, string Message);

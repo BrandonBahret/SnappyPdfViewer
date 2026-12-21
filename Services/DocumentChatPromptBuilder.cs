@@ -17,6 +17,55 @@ public static class DocumentChatPromptBuilder
         IReadOnlyList<DocumentPassage> IncludedPassages,
         IReadOnlyList<int>? IncludedPassageIndices = null);
 
+    /// <summary>Formatted excerpts plus the original passages and indices that fit the budget.</summary>
+    public sealed record FormattedExcerpts(
+        string Text,
+        IReadOnlyList<DocumentPassage> IncludedPassages,
+        IReadOnlyList<int> IncludedIndices,
+        int UsedChars);
+
+    /// <summary>
+    /// Prompt used when the model can call <c>get_context_from_document</c>. No excerpts are
+    /// injected up front; the model decides whether it needs the document.
+    /// </summary>
+    public static List<OllamaChatMessage> BuildAgentic(
+        string question,
+        IReadOnlyList<(bool IsUser, string Text)> history,
+        string title,
+        bool isMarkdown,
+        string? extraInstructions = null)
+    {
+        string citationInstruction = isMarkdown
+            ? "mention the relevant section title when it helps."
+            : "cite the page number in square brackets like [p. 3] after statements that rely on an excerpt.";
+
+        string systemPrompt =
+            $"You are Snappy, a friendly document assistant chatting with the user about \"{title}\". " +
+            $"You can call {DocumentChatTools.GetContextName} to search the document. " +
+            "Call it whenever the answer depends on what the document says, even if you think you already know the answer. " +
+            "Use a focused, standalone search query with the key names or terms from the conversation; do not just repeat the user's entire message. " +
+            "You may call it more than once with different queries when that helps. " +
+            "Do not call the tool for greetings, small talk, clarifying questions, or questions about the conversation itself. " +
+            "Answer those directly in a natural, conversational way. " +
+            "When you use document excerpts, " + citationInstruction +
+            " If the excerpts do not contain the answer, say you could not find it in the document instead of guessing. " +
+            "When the user asks for your opinion or interpretation, give a brief, thoughtful take grounded in the conversation and excerpts " +
+            "rather than refusing; make clear it is your reading of the text, not a fact stated by the author. " +
+            "Be concise, clear, and well organized; short paragraphs and bullet points are welcome. " +
+            "Do not mention the tool or the retrieval process.";
+        if (!string.IsNullOrWhiteSpace(extraInstructions))
+            systemPrompt += " " + extraInstructions.Trim();
+
+        var messages = new List<OllamaChatMessage>
+        {
+            new("system", systemPrompt)
+        };
+        foreach (var turn in history)
+            messages.Add(new(turn.IsUser ? "user" : "assistant", turn.Text));
+        messages.Add(new("user", question));
+        return messages;
+    }
+
     public static List<OllamaChatMessage> Build(
         string question,
         IReadOnlyList<DocumentPassage> passages,
@@ -44,7 +93,11 @@ public static class DocumentChatPromptBuilder
             : "Cite the page number in square brackets like [p. 3] after statements that rely on an excerpt.";
 
         string systemPrompt =
-            $"You are Snappy, a friendly document assistant. Answer the user's questions about \"{title}\" using only the excerpts provided. " +
+            $"You are Snappy, a friendly document assistant chatting with the user about \"{title}\". " +
+            "Use the document excerpts below as your main source for facts about the document. " +
+            "You can answer greetings, follow-up questions, and conversational asides naturally. " +
+            "When the user asks for your opinion or interpretation, give a brief, thoughtful take grounded in the excerpts " +
+            "rather than refusing; make clear it is your reading of the text, not a fact stated by the author. " +
             citationInstruction +
             " If the excerpts do not contain the answer, say you could not find it in the document instead of guessing. " +
             "Be concise, clear, and well organized; short paragraphs and bullet points are welcome.";
@@ -56,30 +109,55 @@ public static class DocumentChatPromptBuilder
             new("system", systemPrompt)
         };
 
+        var formatted = FormatExcerpts(
+            passages,
+            isMarkdown,
+            Math.Clamp(maxContextChars, ChatSettings.MinContextChars, ChatSettings.MaxContextChars),
+            prefixExcerptTitles);
+        if (formatted.Text.Length > 0)
+            messages.Add(new("system", "Document excerpts (ordered by relevance):\n\n" + formatted.Text));
+
+        foreach (var turn in history)
+            messages.Add(new(turn.IsUser ? "user" : "assistant", turn.Text));
+        messages.Add(new("user", question));
+        return new ChatPromptResult(messages, formatted.IncludedPassages, formatted.IncludedIndices);
+    }
+
+    /// <summary>
+    /// Formats passages for a tool result or a system prompt. Passages already sent in an earlier
+    /// tool round can be skipped so the same text does not consume the context budget twice.
+    /// </summary>
+    public static FormattedExcerpts FormatExcerpts(
+        IReadOnlyList<DocumentPassage> passages,
+        bool isMarkdown,
+        int maxContextChars,
+        bool prefixExcerptTitles,
+        ISet<DocumentPassage>? alreadyIncluded = null)
+    {
         var context = new StringBuilder();
         var includedPassages = new List<DocumentPassage>();
         var includedIndices = new List<int>();
-        int remaining = Math.Clamp(maxContextChars, ChatSettings.MinContextChars, ChatSettings.MaxContextChars);
+        int remaining = Math.Max(0, maxContextChars);
         for (int i = 0; i < passages.Count && remaining > 40; i++)
         {
             var passage = passages[i];
+            if (alreadyIncluded is not null && alreadyIncluded.Contains(passage)) continue;
             string text = passage.Text.Length <= remaining ? passage.Text : passage.Text[..remaining];
             remaining -= text.Length;
-            includedPassages.Add(passage with { Text = text });
+            var sentPassage = passage with { Text = text };
+            includedPassages.Add(sentPassage);
             includedIndices.Add(i);
-            if (isMarkdown) context.Append("[Excerpt ").Append(i + 1).Append("] ");
+            if (isMarkdown) context.Append("[Excerpt ").Append(includedPassages.Count).Append("] ");
             else context.Append("[Page ").Append(passage.PageIndex + 1).Append("] ");
             if (prefixExcerptTitles && !string.IsNullOrWhiteSpace(passage.Title))
                 context.Append(passage.Title).Append(" — ");
             context.AppendLine(text);
             context.AppendLine();
         }
-        if (context.Length > 0)
-            messages.Add(new("system", "Document excerpts (ordered by relevance):\n\n" + context.ToString().TrimEnd()));
-
-        foreach (var turn in history)
-            messages.Add(new(turn.IsUser ? "user" : "assistant", turn.Text));
-        messages.Add(new("user", question));
-        return new ChatPromptResult(messages, includedPassages, includedIndices);
+        return new FormattedExcerpts(
+            context.ToString().TrimEnd(),
+            includedPassages,
+            includedIndices,
+            Math.Max(0, maxContextChars) - remaining);
     }
 }

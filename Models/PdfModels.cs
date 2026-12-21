@@ -207,6 +207,11 @@ public sealed class ViewerState
     public string EmbeddingModel { get; set; } = "";
     public string ChatModel { get; set; } = ChatModelPresets.RecommendedChatModel;
     public string ChatEmbeddingModel { get; set; } = ChatModelPresets.RecommendedEmbeddingModel;
+    // Per-role provider configuration (LLM/chat, embeddings, decision scoring). Empty provider
+    // means auto: environment variable first, otherwise local Ollama for backwards compatibility.
+    public AiProviderSettings Llm { get; set; } = new();
+    public AiProviderSettings Embedding { get; set; } = new();
+    public AiProviderSettings Decision { get; set; } = new();
     // Optional decision-model relevance filter. Kept outside ChatSettings so switching chat
     // models/presets does not silently disable the filter or reset the user's threshold.
     public bool DecisionModelEnabled { get; set; }

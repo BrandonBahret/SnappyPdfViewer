@@ -67,6 +67,12 @@ public sealed class RecentFilesService
                 }
                 loaded.Chat.Normalize();
                 loaded.ChatDecisionModel = (loaded.ChatDecisionModel ?? string.Empty).Trim();
+                loaded.Llm ??= new AiProviderSettings();
+                loaded.Embedding ??= new AiProviderSettings();
+                loaded.Decision ??= new AiProviderSettings();
+                loaded.Llm.Normalize();
+                loaded.Embedding.Normalize();
+                loaded.Decision.Normalize();
                 loaded.DecisionRelevanceThreshold = Math.Round(Math.Clamp(
                     loaded.DecisionRelevanceThreshold,
                     ChatModelPresets.MinDecisionRelevanceThreshold,
@@ -88,6 +94,12 @@ public sealed class RecentFilesService
             State.Chat ??= new ChatSettings();
             State.Chat.Normalize();
             State.ChatDecisionModel = (State.ChatDecisionModel ?? string.Empty).Trim();
+            State.Llm ??= new AiProviderSettings();
+            State.Embedding ??= new AiProviderSettings();
+            State.Decision ??= new AiProviderSettings();
+            State.Llm.Normalize();
+            State.Embedding.Normalize();
+            State.Decision.Normalize();
             State.DecisionRelevanceThreshold = Math.Round(Math.Clamp(
                 State.DecisionRelevanceThreshold,
                 ChatModelPresets.MinDecisionRelevanceThreshold,
