@@ -1,5 +1,5 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -16,8 +16,8 @@ namespace SnappyPdfViewer.Controls;
 /// Renders only visible pages directly inside OnRender() with a single visual node,
 /// avoiding WPF ItemsControl/browser DOM bloat on multi-hundred-page PDFs.
 /// Features frame-rate-independent glide scrolling (velocity + exponential friction),
-/// cursor-anchored instant zooming, debounced crisp re-rendering, browser-style middle-click
-/// autoscroll, and Space/Shift+Middle-mouse hand panning.
+/// cursor-anchored instant zooming, debounced crisp re-rendering, and middle-mouse or
+/// Space grab panning with touch-style flick inertia.
 /// </summary>
 public sealed class PdfCanvasControl : FrameworkElement
 {
@@ -31,9 +31,6 @@ public sealed class PdfCanvasControl : FrameworkElement
     private ReaderSettings _readerSettings = new();
     private double _pageGap = 16.0;
     private bool _isAutoScrolling;
-    private bool _isMiddleAutoScrolling;
-    private Point _middleAutoScrollAnchor;
-    private Point _middleAutoScrollPointer;
     private bool _twoPageMode;
 
     private static readonly Brush CanvasBgBrush = CreateFrozenBrush(Color.FromRgb(38, 40, 44));
@@ -91,10 +88,20 @@ public sealed class PdfCanvasControl : FrameworkElement
     private long _renderCount;
     private int _lastRenderedPages;
 
-    // Hand-panning state.
+    // Grab-panning state (middle mouse or Space + left mouse). Dragging follows the pointer
+    // 1:1 and releasing with speed glides on like touch scrolling.
     private bool _isPanning;
+    private MouseButton _panButton;
     private bool _spaceHeld;
     private Point _lastPanPoint;
+    private long _lastPanTicks;
+    private Vector _panVelocity;
+    private bool _isFlinging;
+    private const double PanFlingMinSpeedPxPerSec = 60.0;
+    private const double PanFlingMaxSpeedPxPerSec = 6000.0;
+    private const double PanFlingMaxReleaseDelayMs = 140.0;
+    private const double PanFlingFrictionPerSec = 2.6;
+    private const double PanFlingStopSpeedPxPerSec = 18.0;
 
     // PDF text selection state (character indices within a single page).
     private bool _isSelectingText;
@@ -121,6 +128,7 @@ public sealed class PdfCanvasControl : FrameworkElement
     private int _documentVersion;
     private readonly Dictionary<int, List<Action<IReadOnlyList<PageChar>>>> _charLoadCallbacks = new();
     private readonly HashSet<int> _linkLoadPending = new();
+    private readonly ConcurrentQueue<PageCacheKey> _renderedKeys = new();
     private int _invalidateQueued;
 
     // Animation clock driver. VSync on = tick on CompositionTarget.Rendering (one update per
@@ -164,7 +172,6 @@ public sealed class PdfCanvasControl : FrameworkElement
     public bool ShowActiveOutline => _showActiveOutline;
     public double ActiveOutlineOpacity => _activeOutlineOpacity;
     public bool IsAutoScrolling => _isAutoScrolling;
-    public bool IsMiddleAutoScrolling => _isMiddleAutoScrolling;
     public ReaderSettings ReaderSettings => _readerSettings;
     public int CurrentPageIndex => _currentPageIndex;
     public void SetSearchHighlight(SearchHit? hit)
@@ -221,6 +228,7 @@ public sealed class PdfCanvasControl : FrameworkElement
         {
             _renderDebounceTimer.Stop();
             ScheduleVisibleRenders();
+            RefreshScalingMode();
         };
 
         var ctx = new ContextMenu();
@@ -265,7 +273,6 @@ public sealed class PdfCanvasControl : FrameworkElement
         _targetScrollY = 0;
         _velocityX = 0;
         _velocityY = 0;
-        StopMiddleAutoScroll();
         SetAutoScroll(false);
         StopScrollAnimation();
         ClearSelection();
@@ -291,7 +298,6 @@ public sealed class PdfCanvasControl : FrameworkElement
 
     public void DocumentClosed()
     {
-        StopMiddleAutoScroll();
         SetAutoScroll(false);
         StopScrollAnimation();
         ClearSelection();
@@ -316,7 +322,7 @@ public sealed class PdfCanvasControl : FrameworkElement
 
     public void SetScrollPosition(double x, double y, bool immediate = true)
     {
-        StopMiddleAutoScroll();
+        CancelFling();
         double clampedX = ClampScrollX(x);
         double clampedY = ClampScrollY(y);
         if (Math.Abs(clampedY - _scrollY) > 0.5)
@@ -352,7 +358,7 @@ public sealed class PdfCanvasControl : FrameworkElement
     /// </summary>
     public void ScrollBy(double deltaX, double deltaY, bool smooth = true)
     {
-        StopMiddleAutoScroll();
+        CancelFling();
         if (!smooth || !_smoothScrolling)
         {
             SetScrollPosition(_scrollX + deltaX, _scrollY + deltaY, immediate: true);
@@ -454,7 +460,6 @@ public sealed class PdfCanvasControl : FrameworkElement
     public void SetTwoPageMode(bool enabled)
     {
         if (_twoPageMode == enabled) return;
-        StopMiddleAutoScroll();
         int current = _currentPageIndex;
         _twoPageMode = enabled;
         RebuildLayout();
@@ -469,8 +474,6 @@ public sealed class PdfCanvasControl : FrameworkElement
 
         double clamped = Math.Clamp(newZoom, MinZoom, MaxZoom);
         if (Math.Abs(clamped - _zoom) < 0.001) return;
-
-        StopMiddleAutoScroll();
 
         // Anchor zoom around mouse cursor (or viewport center) so content stays locked under the pointer.
         Point anchor = _readerSettings.AnchorZoomToCursor && anchorInControl.HasValue
@@ -508,6 +511,7 @@ public sealed class PdfCanvasControl : FrameworkElement
         // Instant visual feedback now; crisp hi-res PDFium render once zooming settles.
         _renderDebounceTimer.Stop();
         _renderDebounceTimer.Start();
+        RefreshScalingMode();
     }
 
     public void FitWidth()
@@ -546,7 +550,6 @@ public sealed class PdfCanvasControl : FrameworkElement
         int norm = ((degrees % 360) + 360) % 360;
         if (_rotationDegrees == norm) return;
 
-        StopMiddleAutoScroll();
         int current = _currentPageIndex;
         _rotationDegrees = norm;
         RebuildLayout();
@@ -802,7 +805,6 @@ public sealed class PdfCanvasControl : FrameworkElement
         if (!_readerSettings.AutoScrollEnabled)
         {
             if (_isAutoScrolling) SetAutoScroll(false);
-            if (_isMiddleAutoScrolling) StopMiddleAutoScroll();
         }
 
         // Swap the animation clock immediately if the user toggles VSync mid-glide.
@@ -813,17 +815,26 @@ public sealed class PdfCanvasControl : FrameworkElement
         }
     }
 
+    private void CancelFling()
+    {
+        if (!_isFlinging) return;
+        _isFlinging = false;
+        _velocityX = 0;
+        _velocityY = 0;
+    }
+
     public void SetAutoScroll(bool enabled)
     {
         if (enabled && !_readerSettings.AutoScrollEnabled) enabled = false;
-        if (enabled && _isMiddleAutoScrolling) StopMiddleAutoScroll();
         if (_isAutoScrolling == enabled) return;
         if (enabled && (_engine is null || !_engine.IsOpen)) return;
+        if (enabled && _isPanning) EndPan(allowFling: false);
 
         _isAutoScrolling = enabled;
         AutoScrollChanged?.Invoke(_isAutoScrolling);
         if (_isAutoScrolling)
         {
+            CancelFling();
             _scrollDirection = 1;
             _targetScrollX = _scrollX;
             _targetScrollY = _scrollY;
@@ -840,104 +851,96 @@ public sealed class PdfCanvasControl : FrameworkElement
 
     public void ToggleAutoScroll() => SetAutoScroll(!_isAutoScrolling);
 
-    private void StartMiddleAutoScroll(Point anchor)
+    private void BeginPan(Point point, MouseButton button)
     {
-        if (!_readerSettings.AutoScrollEnabled) return;
         if (_engine is null || !_engine.IsOpen) return;
-        if (MaxScrollY <= 0.5 && MaxScrollX <= 0.5) return;
-
-        // The two auto-scroll modes are mutually exclusive: the browser-style gesture takes over.
-        SetAutoScroll(false);
+        if (_isAutoScrolling) SetAutoScroll(false);
+        _isPanning = true;
+        _panButton = button;
         StopScrollAnimation();
 
-        _isMiddleAutoScrolling = true;
-        _middleAutoScrollAnchor = anchor;
-        _middleAutoScrollPointer = anchor;
-        _lastMousePosition = anchor;
-        _mouseInside = true;
-        _targetScrollX = _scrollX;
-        _targetScrollY = _scrollY;
+        _lastPanPoint = point;
+        _lastPanTicks = Stopwatch.GetTimestamp();
+        _panVelocity = default;
         _velocityX = 0;
         _velocityY = 0;
 
         _hoveredInternalLink = null;
         _hoveredLinkPage = -1;
-        Mouse.OverrideCursor = Cursors.None;
+        Cursor = Cursors.ScrollAll;
+        SetScalingMode(BitmapScalingMode.Linear);
         CaptureMouse();
         InvalidateVisual();
     }
 
-    /// <summary>Stops browser-style middle-click autoscroll, if active.</summary>
-    public void StopMiddleAutoScroll()
+    private void UpdatePan(Point current)
     {
-        if (!_isMiddleAutoScrolling) return;
-        _isMiddleAutoScrolling = false;
-        _targetScrollX = _scrollX;
-        _targetScrollY = _scrollY;
-        _velocityX = 0;
-        _velocityY = 0;
+        Vector delta = current - _lastPanPoint;
+        _lastPanPoint = current;
 
+        long now = Stopwatch.GetTimestamp();
+        double dt = Math.Max(0.001, (now - _lastPanTicks) / (double)Stopwatch.Frequency);
+        _lastPanTicks = now;
+
+        // Content moves with the pointer; smoothed pointer velocity becomes the scroll
+        // velocity used for a touch-style flick when the button is released.
+        var instant = new Vector(-delta.X / dt, -delta.Y / dt);
+        double alpha = 1.0 - Math.Exp(-dt / 0.045);
+        _panVelocity = _panVelocity * (1.0 - alpha) + instant * alpha;
+
+        SetScrollPosition(_scrollX - delta.X, _scrollY - delta.Y, immediate: true);
+    }
+
+    private void EndPan(bool allowFling)
+    {
+        if (!_isPanning) return;
+        _isPanning = false;
         if (IsMouseCaptured) ReleaseMouseCapture();
-        if (Mouse.OverrideCursor is not null) Mouse.OverrideCursor = null;
-        if (!_isAutoScrolling) StopScrollAnimation();
 
         if (_spaceHeld) Cursor = Cursors.Hand;
         else if (_mouseInside) UpdateHoverState(_lastMousePosition);
         else Cursor = Cursors.Arrow;
 
-        InvalidateVisual();
-    }
+        Vector velocity = _panVelocity;
+        _panVelocity = default;
 
-    private void UpdateMiddleAutoScrollPointer(Point pointer)
-    {
-        _middleAutoScrollPointer = pointer;
-        if (CanMiddleAutoScrollMove())
+        if (allowFling
+            && _smoothScrolling
+            && Stopwatch.GetElapsedTime(_lastPanTicks).TotalMilliseconds <= PanFlingMaxReleaseDelayMs)
         {
-            _targetScrollX = _scrollX;
-            _targetScrollY = _scrollY;
-            StartScrollAnimation();
+            double speed = velocity.Length;
+            if (speed >= PanFlingMinSpeedPxPerSec)
+            {
+                if (speed > PanFlingMaxSpeedPxPerSec)
+                    velocity *= PanFlingMaxSpeedPxPerSec / speed;
+
+                // Dedicated touch-style coasting: exponential friction keeps the page moving
+                // with decaying velocity until it naturally slows to a stop (or hits an edge).
+                _velocityX = velocity.X;
+                _velocityY = velocity.Y;
+                _targetScrollX = _scrollX;
+                _targetScrollY = _scrollY;
+                _isFlinging = true;
+                StartScrollAnimation();
+                ScheduleVisibleRenders();
+                return;
+            }
         }
-        else
-        {
-            _velocityX = 0;
-            _velocityY = 0;
-            StopScrollAnimation();
-        }
-        InvalidateVisual();
-    }
 
-    private (double X, double Y) GetMiddleAutoScrollVelocity()
-    {
-        var (vx, vy) = AutoScrollPhysics.ComputeVelocity(
-            _middleAutoScrollAnchor,
-            _middleAutoScrollPointer,
-            ActualWidth,
-            ActualHeight);
-
-        // Don't fight the edges of the document; the marker stays active so reversing the
-        // pointer immediately scrolls back the other way.
-        if ((vx < 0 && _scrollX <= 0.001) || (vx > 0 && _scrollX >= MaxScrollX - 0.001)) vx = 0;
-        if ((vy < 0 && _scrollY <= 0.001) || (vy > 0 && _scrollY >= MaxScrollY - 0.001)) vy = 0;
-        return (vx, vy);
-    }
-
-    private bool CanMiddleAutoScrollMove()
-    {
-        var (vx, vy) = GetMiddleAutoScrollVelocity();
-        return vx != 0 || vy != 0;
+        RefreshScalingMode();
+        ScheduleVisibleRenders();
     }
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
         base.OnLostMouseCapture(e);
-        if (_isMiddleAutoScrolling)
-            StopMiddleAutoScroll();
+        if (_isPanning) EndPan(allowFling: false);
     }
 
     public void SetSpacePanActive(bool active)
     {
         _spaceHeld = active;
-        if (!_isPanning && !_isMiddleAutoScrolling)
+        if (!_isPanning)
         {
             Cursor = active ? Cursors.Hand : Cursors.Arrow;
         }
@@ -959,9 +962,6 @@ public sealed class PdfCanvasControl : FrameworkElement
     {
         base.OnMouseWheel(e);
         if (_engine is null || !_engine.IsOpen) return;
-
-        // Any wheel input ends the middle-click gesture before normal wheel scrolling resumes.
-        StopMiddleAutoScroll();
 
         if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
@@ -1008,14 +1008,6 @@ public sealed class PdfCanvasControl : FrameworkElement
         base.OnMouseDown(e);
         Focus();
 
-        // While autoscroll is active, any further click dismisses it (middle-click toggles too).
-        if (_isMiddleAutoScrolling)
-        {
-            StopMiddleAutoScroll();
-            if (e.ChangedButton != MouseButton.Right) e.Handled = true;
-            return;
-        }
-
         if (e.ChangedButton is MouseButton.XButton1 or MouseButton.XButton2)
         {
             HistoryNavigationRequested?.Invoke(e.ChangedButton == MouseButton.XButton1);
@@ -1023,33 +1015,17 @@ public sealed class PdfCanvasControl : FrameworkElement
             return;
         }
 
-        if (e.ChangedButton == MouseButton.Middle)
-        {
-            // Browser-style middle-click autoscroll. Holding Shift keeps the legacy hand-pan gesture.
-            if ((Keyboard.Modifiers & ModifierKeys.Shift) == 0)
-            {
-                if (_readerSettings.AutoScrollEnabled)
-                {
-                    StartMiddleAutoScroll(e.GetPosition(this));
-                    e.Handled = true;
-                    return;
-                }
-            }
-        }
-
-        if ((e.ChangedButton == MouseButton.Middle && (Keyboard.Modifiers & ModifierKeys.Shift) != 0) ||
+        // Middle mouse grabs the page for direct panning (like a touch surface), at any zoom.
+        // Space + left mouse keeps the same grab gesture for trackpad users.
+        if (e.ChangedButton == MouseButton.Middle ||
             (e.ChangedButton == MouseButton.Left && _spaceHeld))
         {
-            _isPanning = true;
-            _lastPanPoint = e.GetPosition(this);
-            Cursor = Cursors.ScrollAll;
-            SetScalingMode(BitmapScalingMode.Linear);
-            CaptureMouse();
-            StopScrollAnimation();
-            _velocityX = 0;
-            _velocityY = 0;
-            e.Handled = true;
-            return;
+            if (_engine is not null && _engine.IsOpen)
+            {
+                BeginPan(e.GetPosition(this), e.ChangedButton);
+                e.Handled = true;
+                return;
+            }
         }
 
         if (e.ChangedButton == MouseButton.Left && e.ClickCount == 2)
@@ -1103,18 +1079,9 @@ public sealed class PdfCanvasControl : FrameworkElement
         _lastMousePosition = current;
         _mouseInside = true;
 
-        if (_isMiddleAutoScrolling)
-        {
-            UpdateMiddleAutoScrollPointer(current);
-            e.Handled = true;
-            return;
-        }
-
         if (_isPanning)
         {
-            Vector delta = current - _lastPanPoint;
-            _lastPanPoint = current;
-            SetScrollPosition(_scrollX - delta.X, _scrollY - delta.Y, immediate: true);
+            UpdatePan(current);
             e.Handled = true;
             return;
         }
@@ -1139,7 +1106,7 @@ public sealed class PdfCanvasControl : FrameworkElement
 
     private void UpdateHoverState(Point current)
     {
-        if (_spaceHeld || _isMiddleAutoScrolling || _engine is null || !_engine.IsOpen) return;
+        if (_spaceHeld || _isPanning || _engine is null || !_engine.IsOpen) return;
 
         bool overLink = TryHitTestInternalLink(current, out _, out int page, out InternalPageLink? link);
         if (_hoveredLinkPage != (overLink ? page : -1) || _hoveredInternalLink != link)
@@ -1167,19 +1134,9 @@ public sealed class PdfCanvasControl : FrameworkElement
     {
         base.OnMouseUp(e);
 
-        // Releasing the middle button must not cancel autoscroll; a later click does that.
-        if (_isMiddleAutoScrolling && e.ChangedButton == MouseButton.Middle)
+        if (_isPanning && e.ChangedButton == _panButton)
         {
-            e.Handled = true;
-            return;
-        }
-
-        if (_isPanning)
-        {
-            _isPanning = false;
-            ReleaseMouseCapture();
-            Cursor = _spaceHeld ? Cursors.Hand : Cursors.Arrow;
-            SetScalingMode(BitmapScalingMode.HighQuality);
+            EndPan(allowFling: true);
             e.Handled = true;
             return;
         }
@@ -1237,77 +1194,7 @@ public sealed class PdfCanvasControl : FrameworkElement
         int start = Math.Clamp(Math.Min(_selAnchor, _selActive), 0, chars.Count - 1);
         int end = Math.Clamp(Math.Max(_selAnchor, _selActive), 0, chars.Count - 1);
 
-        var lines = BuildTextLines(chars, start, end);
-        var sb = new StringBuilder(end - start + 16);
-        int nextLine = 0;
-        int currentLine = -1;
-        bool explicitBreak = false;
-        Rect? previousInk = null;
-
-        void TrimTrailingWhitespace()
-        {
-            while (sb.Length > 0 && (sb[^1] == ' ' || sb[^1] == '\t')) sb.Length--;
-        }
-
-        void BreakLine()
-        {
-            TrimTrailingWhitespace();
-            if (sb.Length > 0 && sb[^1] != '\n') sb.Append('\n');
-            previousInk = null;
-        }
-
-        for (int i = start; i <= end; i++)
-        {
-            var c = chars[i];
-            if (c.Char == '\r' || c.Char == '\n')
-            {
-                BreakLine();
-                explicitBreak = true;
-                continue;
-            }
-
-            // A visual line starts at its first inked glyph; PDFium's generated
-            // spaces/newlines carry zero-area boxes and must not define line bounds.
-            if (nextLine < lines.Count && i == lines[nextLine].FirstIndex)
-            {
-                if (currentLine >= 0 && !explicitBreak) BreakLine();
-                currentLine = nextLine;
-                nextLine++;
-            }
-
-            Rect r = c.NormalizedRect;
-            bool hasInk = !r.IsEmpty && r.Width > 0 && r.Height > 0;
-            if (!hasInk)
-            {
-                if (char.IsWhiteSpace(c.Char) &&
-                    (sb.Length == 0 || (sb[^1] != ' ' && sb[^1] != '\t')))
-                {
-                    sb.Append(' ');
-                }
-                continue;
-            }
-
-            if (previousInk is Rect prev)
-            {
-                double lineHeight = Math.Max(0.006, Math.Max(prev.Height, r.Height));
-                double gap = r.Left - prev.Right;
-                if (gap > lineHeight * 0.28 &&
-                    c.Char != ' ' &&
-                    sb.Length > 0 && sb[^1] != ' ' && sb[^1] != '\n')
-                {
-                    sb.Append(' ');
-                }
-            }
-
-            sb.Append(c.Char);
-            previousInk = r;
-            explicitBreak = false;
-        }
-
-        TrimTrailingWhitespace();
-        while (sb.Length > 0 && sb[^1] == '\n') sb.Length--;
-
-        text = sb.ToString();
+        text = SelectedTextFormatter.Format(chars, start, end);
         return text.Length > 0;
     }
 
@@ -1716,11 +1603,6 @@ public sealed class PdfCanvasControl : FrameworkElement
             dc.DrawRectangle(focusOverlay, null, new Rect(0, 0, viewW, viewH));
         }
 
-        if (_isMiddleAutoScrolling)
-        {
-            AutoScrollVisual.Draw(dc, _middleAutoScrollAnchor, _middleAutoScrollPointer);
-        }
-
         RecordRenderSample(renderStart, Math.Max(0, last - first + 1));
     }
 
@@ -1996,20 +1878,38 @@ public sealed class PdfCanvasControl : FrameworkElement
             _darkFilter,
             _scrollDirection,
             _filterSignature,
-            _softPaper);
+            _softPaper,
+            limitPrefetch: _isAnimatingScroll || _isPanning);
         PrefetchVisiblePageMetadata();
     }
 
     private void OnCachePageRendered(PageCacheKey key, BitmapSource bitmap)
     {
         if (key.Tier != RenderTier.Page) return;
+        _renderedKeys.Enqueue(key);
         // Coalesce bursts of worker completions into a single UI invalidation.
         if (Interlocked.Exchange(ref _invalidateQueued, 1) != 0) return;
 
         Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
         {
             Volatile.Write(ref _invalidateQueued, 0);
-            InvalidateVisual();
+            var (first, last) = GetVisiblePageRange();
+            int scaleBucket = PageCacheService.ComputeRenderScaleBucket(_zoom, GetDpiScale());
+            bool visibleChanged = false;
+            while (_renderedKeys.TryDequeue(out var rendered))
+            {
+                // Offscreen prefetch completions and stale zoom/filter variants should not
+                // trigger extra full-viewport repaints while the user is scrolling or zooming.
+                if (rendered.PageIndex < first || rendered.PageIndex > last) continue;
+                if (rendered.ScaleBucketPercent != scaleBucket ||
+                    rendered.RotationDegrees != _rotationDegrees ||
+                    rendered.InvertColors != _invertColors ||
+                    rendered.FilterSignature != _filterSignature ||
+                    rendered.SoftPaperSignature != _softPaperSignature) continue;
+                visibleChanged = true;
+            }
+            RefreshScalingMode();
+            if (visibleChanged) InvalidateVisual();
         });
     }
 
@@ -2018,6 +1918,32 @@ public sealed class PdfCanvasControl : FrameworkElement
         if (_scalingMode == mode) return;
         _scalingMode = mode;
         RenderOptions.SetBitmapScalingMode(this, mode);
+    }
+
+    private bool HasAllVisibleExactPages()
+    {
+        if (_engine is null || !_engine.IsOpen || _cache is null || _pageTops.Length == 0) return true;
+        int scaleBucket = PageCacheService.ComputeRenderScaleBucket(_zoom, GetDpiScale());
+        var (first, last) = GetVisiblePageRange();
+        for (int p = first; p <= last; p++)
+        {
+            var key = new PageCacheKey(p, scaleBucket, _rotationDegrees, _invertColors, _filterSignature, _softPaperSignature, RenderTier.Page);
+            if (!_cache.HasExact(key)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Uses cheap linear bitmap scaling while zooming, panning, gliding, or showing a stretched
+    /// fallback bitmap; switches back to high-quality scaling only once crisp exact pages are ready.
+    /// </summary>
+    private void RefreshScalingMode()
+    {
+        bool useLinear = _isPanning
+            || _isAnimatingScroll
+            || _renderDebounceTimer.IsEnabled
+            || !HasAllVisibleExactPages();
+        SetScalingMode(useLinear ? BitmapScalingMode.Linear : BitmapScalingMode.HighQuality);
     }
 
     private void UpdateStyleSignatures()
@@ -2039,16 +1965,16 @@ public sealed class PdfCanvasControl : FrameworkElement
 
     private void StopScrollAnimation()
     {
+        _isFlinging = false;
         if (!_isAnimatingScroll) return;
         _isAnimatingScroll = false;
         _frameClock?.Stop();
-        if (!_isPanning) SetScalingMode(BitmapScalingMode.HighQuality);
+        if (!_isPanning) RefreshScalingMode();
     }
 
     /// <summary>Stops the animation frame clock and releases its timer thread (window closing).</summary>
     public void ShutdownAnimation()
     {
-        StopMiddleAutoScroll();
         _isAnimatingScroll = false;
         _frameClock?.Dispose();
         _frameClock = null;
@@ -2092,24 +2018,33 @@ public sealed class PdfCanvasControl : FrameworkElement
                 SetAutoScroll(false);
             }
         }
-        else if (_isMiddleAutoScrolling)
+        else if (_isFlinging)
         {
-            var (vx, vy) = GetMiddleAutoScrollVelocity();
-            _velocityX = vx;
-            _velocityY = vy;
+            // Analytical exponential friction: v(t) = v0 * e^(-k t), so the coasting
+            // distance and velocity are exact and independent of frame rate.
+            double decay = Math.Exp(-PanFlingFrictionPerSec * dt);
+            double travel = (1.0 - decay) / PanFlingFrictionPerSec;
+            _scrollX += _velocityX * travel;
+            _scrollY += _velocityY * travel;
+            _velocityX *= decay;
+            _velocityY *= decay;
 
-            if (vx == 0 && vy == 0)
+            if (_scrollX < 0) { _scrollX = 0; _velocityX = 0; }
+            else if (_scrollX > maxX) { _scrollX = maxX; _velocityX = 0; }
+
+            if (_scrollY < 0) { _scrollY = 0; _velocityY = 0; }
+            else if (_scrollY > maxY) { _scrollY = maxY; _velocityY = 0; }
+
+            if (Math.Abs(_velocityX) < PanFlingStopSpeedPxPerSec) _velocityX = 0;
+            if (Math.Abs(_velocityY) < PanFlingStopSpeedPxPerSec) _velocityY = 0;
+            if (Math.Abs(_velocityY) > 0.1) _scrollDirection = _velocityY > 0 ? 1 : -1;
+
+            _targetScrollX = _scrollX;
+            _targetScrollY = _scrollY;
+
+            if (_velocityX == 0 && _velocityY == 0)
             {
-                // Pointer is inside the dead zone or pushed against an edge: idle until it moves.
                 StopScrollAnimation();
-            }
-            else
-            {
-                if (Math.Abs(vy) > 0.1) _scrollDirection = vy > 0 ? 1 : -1;
-                _scrollX = Math.Clamp(_scrollX + vx * dt, 0, maxX);
-                _scrollY = Math.Clamp(_scrollY + vy * dt, 0, maxY);
-                _targetScrollX = _scrollX;
-                _targetScrollY = _scrollY;
             }
         }
         else

@@ -87,8 +87,9 @@ Model and retrieval benchmarks behind these choices are summarized in [model-ben
 | `Ctrl+D` | Toggle Dark Reading Mode |
 | `Ctrl+B` | Toggle Thumbnail Sidebar |
 | `G` | Jump to page number |
-| `Space` + Drag / `Shift` + Middle-Drag | Hand pan |
-| Middle-click | Start/stop browser-style autoscroll (only when enabled in Settings) |
+| `Space` + Drag | Hand pan |
+| Middle-drag | Grab the page and pan (works at any zoom; flick to glide like touch scrolling) |
+| Middle-click (Markdown) | Start/stop browser-style autoscroll (only when enabled in Settings) |
 | `Shift+Wheel` | Horizontal scroll |
 | `PageUp` / `PageDown` / `Home` / `End` | Navigate document |
 | `F11` | Toggle Fullscreen |
@@ -98,7 +99,8 @@ Model and retrieval benchmarks behind these choices are summarized in [model-ben
 
 - **Drag-and-drop** any PDF onto the window
 - **Double-click** toggles between Fit Width and 135% zoom
-- **Browser-style middle-click autoscroll**: middle-click in a PDF or Markdown document to drop a scroll anchor, then move the pointer away from it to scroll in that direction; the farther you move, the faster it glides. Click again, scroll the wheel, or press `Esc` to stop. Auto-scroll is opt-in: enable it in **Settings → Auto-Scroll** to show the toolbar button and activate the `A` shortcut and middle-click gesture.
+- **Grab panning (PDF)**: press and hold the middle mouse button to grab the page and drag it directly, at any zoom level, like a touch screen; releasing while moving glides to a stop. `Space` + left drag does the same.
+- **Browser-style middle-click autoscroll (Markdown)**: middle-click in a Markdown document to drop a scroll anchor, then move the pointer away from it to scroll in that direction; the farther you move, the faster it glides. Click again, scroll the wheel, or press `Esc` to stop. Auto-scroll is opt-in: enable it in **Settings → Auto-Scroll** to show the toolbar button and activate the `A` shortcut and middle-click gesture.
 - **Resume state**: remembers last-read page, zoom level, rotation, sidebar state, and dark reading mode per file.
 
 ## State & Storage

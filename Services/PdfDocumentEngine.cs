@@ -393,10 +393,15 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
             {
                 int n = Math.Max(0, FPDFText_CountChars(textPage));
                 var sb = new StringBuilder(n);
+                byte[]? fontNameBuffer = null;
                 for (int i = 0; i < n; i++)
                 {
                     uint u = FPDFText_GetUnicode(textPage, i);
-                    if (u > 0 && u <= 0xFFFF) sb.Append((char)u);
+                    if (u == 0 || u > 0xFFFF) continue;
+                    char ch = (char)u;
+                    if (ch is >= 'P' and <= 'S')
+                        ch = MapLegacyMathGlyph(textPage, i, ch, ref fontNameBuffer);
+                    sb.Append(ch);
                 }
                 string text = sb.ToString();
                 _textCache[pageIndex] = text;
@@ -436,14 +441,18 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
             {
                 int n = Math.Max(0, FPDFText_CountChars(textPage));
                 var list = new List<PageChar>(n);
+                byte[]? fontNameBuffer = null;
                 for (int i = 0; i < n; i++)
                 {
                     uint u = FPDFText_GetUnicode(textPage, i);
                     if (u == 0 || u > 0xFFFF) continue;
+                    char ch = (char)u;
+                    if (ch is >= 'P' and <= 'S')
+                        ch = MapLegacyMathGlyph(textPage, i, ch, ref fontNameBuffer);
 
                     if (FPDFText_GetLooseCharBox(textPage, i, out var b) == 0 || b.Right <= b.Left)
                     {
-                        list.Add(new PageChar((char)u, Rect.Empty));
+                        list.Add(new PageChar(ch, Rect.Empty));
                         continue;
                     }
 
@@ -454,7 +463,7 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
                     double t = Math.Clamp(Math.Min(y1, y2) / 10000.0, 0.0, 1.0);
                     double r = Math.Clamp(Math.Max(x1, x2) / 10000.0, 0.0, 1.0);
                     double bt = Math.Clamp(Math.Max(y1, y2) / 10000.0, 0.0, 1.0);
-                    list.Add(new PageChar((char)u, new Rect(l, t, Math.Max(0, r - l), Math.Max(0, bt - t))));
+                    list.Add(new PageChar(ch, new Rect(l, t, Math.Max(0, r - l), Math.Max(0, bt - t))));
                 }
 
                 _charCache[pageIndex] = list;
@@ -562,6 +571,40 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
         return results;
     }
 
+    /// <summary>
+    /// Some TeX-produced PDFs embed CMEX math-extension glyphs without a ToUnicode map, so PDFium
+    /// falls back to the raw font code ("P", "Q", "R", "S") for large operators. Remap those back
+    /// to the symbols the glyphs actually draw so copied/selected formulas stay recognizable.
+    /// </summary>
+    private static char MapLegacyMathGlyph(IntPtr textPage, int index, char ch, ref byte[]? buffer)
+    {
+        try
+        {
+            buffer ??= new byte[128];
+            uint length = FPDFText_GetFontInfo(textPage, index, buffer, (uint)buffer.Length, out _);
+            if (length == 0) return ch;
+
+            int count = (int)Math.Min(length, (uint)buffer.Length);
+            int end = Array.IndexOf(buffer, (byte)0, 0, count);
+            if (end < 0) end = count;
+            string fontName = Encoding.ASCII.GetString(buffer, 0, end);
+            if (!fontName.Contains("CMEX", StringComparison.OrdinalIgnoreCase)) return ch;
+
+            return ch switch
+            {
+                'P' => '\u2211', // summation
+                'Q' => '\u220F', // product
+                'R' => '\u222B', // integral
+                'S' => '\u2210', // coproduct
+                _ => ch
+            };
+        }
+        catch
+        {
+            return ch;
+        }
+    }
+
     private void DisposeReadersLocked()
     {
         foreach (var p in _openPages)
@@ -620,6 +663,7 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
     [DllImport(LibName)] private static extern void FPDFText_ClosePage(IntPtr text);
     [DllImport(LibName)] private static extern int FPDFText_CountChars(IntPtr text);
     [DllImport(LibName)] private static extern uint FPDFText_GetUnicode(IntPtr text, int i);
+    [DllImport(LibName)] private static extern uint FPDFText_GetFontInfo(IntPtr text, int i, byte[]? buffer, uint buflen, out int flags);
     [DllImport(LibName)] private static extern int FPDFText_GetLooseCharBox(IntPtr text, int i, out RectF box);
     [DllImport(LibName)] private static extern int FPDF_PageToDevice(IntPtr page, int x, int y, int w, int h, int rot, double px, double py, out int dx, out int dy);
     [DllImport(LibName)] private static extern int FPDFLink_Enumerate(IntPtr page, ref int startPos, out IntPtr linkAnnot);

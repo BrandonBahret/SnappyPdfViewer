@@ -530,7 +530,6 @@ public partial class MainWindow : Window
 
             // Hide PDF canvas and switch UI into clean Markdown reading mode.
             PdfCanvas.SetAutoScroll(false);
-            PdfCanvas.StopMiddleAutoScroll();
             PdfCanvas.Visibility = Visibility.Collapsed;
             VerticalScrollBar.Visibility = Visibility.Collapsed;
             HorizontalScrollBar.Visibility = Visibility.Collapsed;
@@ -1623,7 +1622,6 @@ public partial class MainWindow : Window
             if (_mdAutoScrolling) SetMarkdownAutoScroll(false);
             if (_mdMiddleAutoScrolling) StopMarkdownMiddleAutoScroll();
             if (PdfCanvas.IsAutoScrolling) PdfCanvas.SetAutoScroll(false);
-            if (PdfCanvas.IsMiddleAutoScrolling) PdfCanvas.StopMiddleAutoScroll();
         }
         UpdateAutoScrollToggleVisibility();
     }
@@ -4185,8 +4183,6 @@ public partial class MainWindow : Window
         if (normalized.Length == 0) return;
 
         _activeChatSession.PendingContext = new ChatSelectedContext(normalized, pageIndex, isMarkdown);
-        if (ChatPanel.Visibility != Visibility.Visible)
-            SetChatPanelVisible(true, focusInput: false);
         UpdateChatSelectionChip();
         UpdateChatComposerState();
     }
@@ -5024,7 +5020,6 @@ public partial class MainWindow : Window
 
         // Like browsers: any keyboard input hands control back to the keyboard/normal UI.
         if (_mdMiddleAutoScrolling) StopMarkdownMiddleAutoScroll();
-        if (PdfCanvas.IsMiddleAutoScrolling) PdfCanvas.StopMiddleAutoScroll();
 
         if (e.Key == Key.F11)
         {
@@ -5254,7 +5249,6 @@ public partial class MainWindow : Window
     {
         // Don't keep scrolling (with the pointer hidden) after the user switches to another window.
         StopMarkdownMiddleAutoScroll();
-        PdfCanvas.StopMiddleAutoScroll();
     }
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -5395,7 +5389,7 @@ public partial class MainWindow : Window
                 $"{cache.PendingJobs} pending · {(cache.RenderingJobs > 0 ? "busy" : "idle")} · {raster.CompletedRenders} done";
 
             string scrollState;
-            if (PdfCanvas.IsAutoScrolling || PdfCanvas.IsMiddleAutoScrolling) scrollState = "auto";
+            if (PdfCanvas.IsAutoScrolling) scrollState = "auto";
             else if (PdfCanvas.IsPanning) scrollState = "pan";
             else if (PdfCanvas.IsAnimatingScroll) scrollState = "glide";
             else scrollState = "idle";

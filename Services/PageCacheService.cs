@@ -169,6 +169,16 @@ public sealed class PageCacheService : IDisposable
         }
     }
 
+    public bool HasExact(PageCacheKey key)
+    {
+        lock (_cacheLock)
+        {
+            return key.Tier == RenderTier.Thumbnail
+                ? _thumbCache.ContainsKey(key)
+                : _pageCache.ContainsKey(key);
+        }
+    }
+
     /// <summary>
     /// Returns the best available fallback bitmap for instant display while the exact zoom
     /// or dark filter renders in the background.
@@ -245,7 +255,8 @@ public sealed class PageCacheService : IDisposable
         DarkFilterSettings darkFilter,
         int scrollDirection,
         int filterSignature = -1,
-        SoftPaperSettings? softPaper = null)
+        SoftPaperSettings? softPaper = null,
+        bool limitPrefetch = false)
     {
         if (!_engine.IsOpen) return;
 
@@ -304,6 +315,13 @@ public sealed class PageCacheService : IDisposable
         int spareSlots = Math.Max(0, capacity - visibleCount);
         int aheadCount = Math.Min(_prefetchAheadCount, spareSlots);
         int behindCount = Math.Min(2, Math.Max(0, spareSlots - aheadCount));
+        if (limitPrefetch)
+        {
+            // While the viewport is actively moving, keep background work close to the
+            // visible pages so old lookahead renders cannot delay the page just scrolled into view.
+            aheadCount = Math.Min(aheadCount, 1);
+            behindCount = Math.Min(behindCount, 1);
+        }
 
         int start = dir >= 0 ? first - behindCount : first - aheadCount;
         int end = dir >= 0 ? last + aheadCount : last + behindCount;

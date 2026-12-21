@@ -2489,7 +2489,7 @@
                                             <CheckBox x:Name="SetAutoScrollEnabledCheck" Style="{StaticResource SettingsCheckBoxStyle}"
                                                       Content="Enable auto-scroll"
                                                       Click="ReaderSettingsCheckChanged" />
-                                            <TextBlock Text="Adds the toolbar button, the A shortcut, and middle-click scrolling." Style="{StaticResource SettingsHintStyle}" Margin="0,3,0,10" />
+                                            <TextBlock Text="Adds the toolbar button, the A shortcut, and middle-click autoscroll in Markdown. Middle-drag always pans PDFs." Style="{StaticResource SettingsHintStyle}" Margin="0,3,0,10" />
 
                                             <StackPanel x:Name="SetAutoScrollOptionsPanel">
                                                 <Grid Margin="0,0,0,8">
