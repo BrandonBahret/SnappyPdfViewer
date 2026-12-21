@@ -58,7 +58,9 @@ public sealed class PageCacheService : IDisposable
     private volatile int _currentRotation;
     private volatile bool _currentInvertColors;
     private volatile int _currentFilterSignature;
+    private volatile int _currentSoftPaperSignature;
     private DarkFilterSettings _currentFilter = DarkFilterSettings.PresetCharcoal();
+    private SoftPaperSettings _currentSoftPaper = new();
     private int _scrollDirection = 1; // +1 down, -1 up
     private int _generation;
 
@@ -176,6 +178,7 @@ public sealed class PageCacheService : IDisposable
         int rotationDegrees,
         bool invertColors,
         int filterSignature,
+        int softPaperSignature,
         int targetScaleBucket)
     {
         lock (_cacheLock)
@@ -190,9 +193,11 @@ public sealed class PageCacheService : IDisposable
                 var k = kv.Key;
                 if (k.PageIndex != pageIndex || k.RotationDegrees != rotationDegrees)
                     continue;
+                if (k.InvertColors != invertColors)
+                    continue;
 
                 int diff = Math.Abs(k.ScaleBucketPercent - targetScaleBucket);
-                if (k.InvertColors == invertColors && k.FilterSignature == filterSignature)
+                if (k.FilterSignature == filterSignature && k.SoftPaperSignature == softPaperSignature)
                 {
                     if (diff < bestSameDiff)
                     {
@@ -200,7 +205,7 @@ public sealed class PageCacheService : IDisposable
                         bestSameFilter = kv.Value;
                     }
                 }
-                else if (k.InvertColors == invertColors && diff < bestAnyDiff)
+                else if (diff < bestAnyDiff)
                 {
                     bestAnyDiff = diff;
                     bestAnyFilter = kv.Value;
@@ -219,7 +224,7 @@ public sealed class PageCacheService : IDisposable
                 return bestAnyFilter.Bitmap;
             }
 
-            var thumbKey = new PageCacheKey(pageIndex, 25, rotationDegrees, invertColors, filterSignature, RenderTier.Thumbnail);
+            var thumbKey = new PageCacheKey(pageIndex, 25, rotationDegrees, invertColors, filterSignature, 0, RenderTier.Thumbnail);
             if (_thumbCache.TryGetValue(thumbKey, out var thumb))
             {
                 thumb.LastAccessTick = ++_accessTick;
@@ -239,13 +244,15 @@ public sealed class PageCacheService : IDisposable
         bool invertColors,
         DarkFilterSettings darkFilter,
         int scrollDirection,
-        int filterSignature = -1)
+        int filterSignature = -1,
+        SoftPaperSettings? softPaper = null)
     {
         if (!_engine.IsOpen) return;
 
         int pageCount = _engine.PageCount;
         int scaleBucket = ComputeRenderScaleBucket(zoomScale, dpiScale);
         int filterSig = invertColors ? (filterSignature >= 0 ? filterSignature : darkFilter.ComputeSignature()) : 0;
+        int softPaperSig = !invertColors && softPaper is { Enabled: true } ? softPaper.ComputeSignature() : 0;
         int dir = scrollDirection == 0 ? 1 : Math.Sign(scrollDirection);
 
         int first = Math.Clamp(firstVisible, 0, pageCount - 1);
@@ -255,8 +262,10 @@ public sealed class PageCacheService : IDisposable
             scaleBucket != _currentScaleBucket ||
             rotationDegrees != _currentRotation ||
             invertColors != _currentInvertColors ||
-            filterSig != _currentFilterSignature;
+            filterSig != _currentFilterSignature ||
+            softPaperSig != _currentSoftPaperSignature;
         int previousFilterSig = _currentFilterSignature;
+        int previousSoftPaperSig = _currentSoftPaperSignature;
 
         _currentFirstVisible = first;
         _currentLastVisible = last;
@@ -267,7 +276,9 @@ public sealed class PageCacheService : IDisposable
             _currentRotation = rotationDegrees;
             _currentInvertColors = invertColors;
             _currentFilterSignature = filterSig;
+            _currentSoftPaperSignature = softPaperSig;
             _currentFilter = darkFilter.Clone();
+            _currentSoftPaper = softPaper?.Clone() ?? new SoftPaperSettings();
             Interlocked.Increment(ref _generation);
             if (invertColors && filterSig != previousFilterSig)
             {
@@ -275,6 +286,11 @@ public sealed class PageCacheService : IDisposable
                 // active and immediately previous filter bitmaps so stale variants do not fill
                 // the cache or make eviction scan old entries on every frame.
                 PurgeObsoleteFilterEntries(filterSig, previousFilterSig);
+            }
+            if (!invertColors && softPaperSig != previousSoftPaperSig)
+            {
+                // Same bounded retention for live Soft Paper slider drags.
+                PurgeObsoleteSoftPaperEntries(softPaperSig, previousSoftPaperSig);
             }
         }
 
@@ -312,6 +328,7 @@ public sealed class PageCacheService : IDisposable
         double center = (first + last) * 0.5;
         bool addedAny = false;
         var filterSnapshot = _currentFilter;
+        var softPaperSnapshot = _currentSoftPaper;
 
         lock (_queueLock)
         {
@@ -323,7 +340,7 @@ public sealed class PageCacheService : IDisposable
             {
                 for (int p = start; p <= end; p++)
                 {
-                    var key = new PageCacheKey(p, scaleBucket, rotationDegrees, invertColors, filterSig, RenderTier.Page);
+                    var key = new PageCacheKey(p, scaleBucket, rotationDegrees, invertColors, filterSig, softPaperSig, RenderTier.Page);
                     if (_pageCache.ContainsKey(key) || _inFlight.Contains(key)) continue;
 
                     bool isVisible = p >= first && p <= last;
@@ -338,7 +355,7 @@ public sealed class PageCacheService : IDisposable
                     }
                     else
                     {
-                        _pendingQueue.Add(new RenderRequest(key, scaleBucket / 100.0, priority, gen, filterSnapshot));
+                        _pendingQueue.Add(new RenderRequest(key, scaleBucket / 100.0, priority, gen, filterSnapshot, softPaperSnapshot));
                         addedAny = true;
                     }
                 }
@@ -403,12 +420,33 @@ public sealed class PageCacheService : IDisposable
         }
     }
 
+    private void PurgeObsoleteSoftPaperEntries(int activeSig, int previousSig)
+    {
+        lock (_cacheLock)
+        {
+            List<PageCacheKey>? victims = null;
+            foreach (var key in _pageCache.Keys)
+            {
+                if (key.Tier != RenderTier.Page || key.InvertColors) continue;
+                if (key.SoftPaperSignature != activeSig && key.SoftPaperSignature != previousSig)
+                    (victims ??= new List<PageCacheKey>()).Add(key);
+            }
+            if (victims is not null)
+            {
+                foreach (var key in victims)
+                {
+                    if (_pageCache.Remove(key, out var entry)) _pageCacheBytes -= entry.EstimatedBytes;
+                }
+            }
+        }
+    }
+
     public void RequestThumbnail(int pageIndex, int rotationDegrees, bool invertColors, DarkFilterSettings darkFilter)
     {
         if (!_engine.IsOpen || pageIndex < 0 || pageIndex >= _engine.PageCount) return;
 
         int filterSig = invertColors ? darkFilter.ComputeSignature() : 0;
-        var key = new PageCacheKey(pageIndex, 25, rotationDegrees, invertColors, filterSig, RenderTier.Thumbnail);
+        var key = new PageCacheKey(pageIndex, 25, rotationDegrees, invertColors, filterSig, 0, RenderTier.Thumbnail);
         if (HasCached(key)) return;
 
         var filterSnapshot = darkFilter.Clone();
@@ -418,7 +456,7 @@ public sealed class PageCacheService : IDisposable
             if (_pendingQueue.Any(r => r.Key.Equals(key))) return;
 
             double distance = Math.Abs(pageIndex - (_currentFirstVisible + _currentLastVisible) * 0.5);
-            _pendingQueue.Add(new RenderRequest(key, 0.25, 1000.0 + distance, _generation, filterSnapshot));
+            _pendingQueue.Add(new RenderRequest(key, 0.25, 1000.0 + distance, _generation, filterSnapshot, null));
         }
 
         _signal.Release();
@@ -716,6 +754,23 @@ public sealed class PageCacheService : IDisposable
 
                             rendered = _engine.FilterRawPage(rawLease.Raster, req.DarkFilter);
                         }
+                        else if (req.Key.SoftPaperSignature != 0 && req.SoftPaper is { Enabled: true } softPaper)
+                        {
+                            // Soft Paper reuses the same raw raster cache as dark mode; slider
+                            // ticks only re-run the pixel transform and never involve a GPU
+                            // compositor effect that could tear or leave stale tiles mid-scroll.
+                            rawLease = AcquireRawPage(
+                                req.Key.PageIndex,
+                                req.Key.ScaleBucketPercent,
+                                req.Key.RotationDegrees,
+                                req.Generation);
+                            if (rawLease is null) continue;
+
+                            if (req.Key.Tier == RenderTier.Page && req.Generation != Volatile.Read(ref _generation))
+                                continue;
+
+                            rendered = _engine.FilterRawPageSoftPaper(rawLease.Raster, softPaper);
+                        }
                         else
                         {
                             rendered = _engine.RenderPage(
@@ -828,5 +883,6 @@ public sealed class PageCacheService : IDisposable
         double ScaleFactor,
         double Priority,
         int Generation,
-        DarkFilterSettings DarkFilter);
+        DarkFilterSettings DarkFilter,
+        SoftPaperSettings? SoftPaper);
 }

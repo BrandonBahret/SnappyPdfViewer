@@ -15,7 +15,6 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
-using SnappyPdfViewer.Effects;
 using SnappyPdfViewer.Models;
 using SnappyPdfViewer.Services;
 
@@ -109,7 +108,7 @@ public partial class MainWindow : Window
     // Document chat state.
     private const double ChatPanelMinWidth = 320;
     private const double ChatPanelDefaultWidth = 420;
-    private const double ChatPanelMaxWindowFraction = 0.50;
+    private const double ChatPanelMaxWindowFraction = 0.90;
     private const double ChatPanelResponsiveReferenceWidth = 680;
     private const double ChatBubbleMaxWidthCap = 620;
     private ChatSession? _activeChatSession;
@@ -121,6 +120,10 @@ public partial class MainWindow : Window
     private bool _chatDocumentIsMarkdown;
     private string? _chatDocumentPath;
     private double _lastChatResponsiveWidth = -1;
+    private double _lastChatFontScale = 1.0;
+    private const double ChatFontScaleMin = 0.75;
+    private const double ChatFontScaleMax = 2.0;
+    private const double ChatFontScaleStep = 1.1;
 
     // Optional performance HUD state.
     private readonly FrameMetricsMonitor _frameMonitor = new();
@@ -184,6 +187,7 @@ public partial class MainWindow : Window
         SizeChanged += (_, _) =>
         {
             UpdateSettingsDrawerWidth();
+            ChatColumn.MaxWidth = GetMaxChatPanelWidth();
             UpdateChatPanelWidthForWindow();
         };
         ApplyChatResponsiveLayout(ChatPanelDefaultWidth);
@@ -254,6 +258,7 @@ public partial class MainWindow : Window
         PdfCanvas.InternalLinkNavigationRequested += link => NavigatePdfToTarget(
             new PdfNavigationTarget(link.DestinationPageIndex, link.DestinationPoint), immediate: true);
         PdfCanvas.HistoryNavigationRequested += goBack => NavigatePdfHistory(goBack);
+        PdfCanvas.TextSelected += (text, pageIndex) => AttachSelectedText(text, pageIndex, isMarkdown: false);
 
         ThumbnailList.ItemsSource = _thumbnails;
         OutlineList.ItemsSource = _visibleOutlineEntries;
@@ -1240,17 +1245,17 @@ public partial class MainWindow : Window
 
     private void UpdateQuickSoftPaperAvailability()
     {
-        bool available = SoftPaperEffect.CanRenderHere;
-        QuickSoftPaperEnabledCheck.IsEnabled = available;
-        QuickSoftPaperLevelSlider.IsEnabled = available;
-        QuickSoftPaperGrainSlider.IsEnabled = available;
-        QuickSoftPaperWarmthSlider.IsEnabled = available;
-        QuickSoftPaperUnavailableNote.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
+        // Soft Paper is a cached CPU page filter now, so it is available on every display.
+        QuickSoftPaperEnabledCheck.IsEnabled = true;
+        QuickSoftPaperLevelSlider.IsEnabled = true;
+        QuickSoftPaperGrainSlider.IsEnabled = true;
+        QuickSoftPaperWarmthSlider.IsEnabled = true;
+        QuickSoftPaperUnavailableNote.Visibility = Visibility.Collapsed;
     }
 
     private SoftPaperSettings ReadQuickSoftPaperFromControls()
     {
-        var stored = _recentFiles.State.SoftPaper ?? new SoftPaperSettings();
+        var stored = (_recentFiles.State.SoftPaper ?? new SoftPaperSettings()).Clone();
         return new SoftPaperSettings
         {
             Enabled = QuickSoftPaperEnabledCheck.IsChecked == true,
@@ -1258,6 +1263,7 @@ public partial class MainWindow : Window
             Warmth = Math.Round(QuickSoftPaperWarmthSlider.Value / 100.0, 2),
             PaperLevelPercent = (int)Math.Round(QuickSoftPaperLevelSlider.Value),
             Grain = Math.Round(QuickSoftPaperGrainSlider.Value / 100.0, 2),
+            FocusEnabled = stored.FocusEnabled,
             Focus = stored.Focus
         };
     }
@@ -1295,11 +1301,6 @@ public partial class MainWindow : Window
     private void QuickSoftPaperEnabledCheck_Click(object sender, RoutedEventArgs e)
     {
         if (_suppressFilterEvents || !IsLoaded) return;
-        if (!SoftPaperEffect.CanRenderHere)
-        {
-            SyncQuickSoftPaperControls(_recentFiles.State.SoftPaper ?? new SoftPaperSettings());
-            return;
-        }
         ApplyQuickSoftPaper(ReadQuickSoftPaperFromControls(), immediate: true);
     }
 
@@ -1393,13 +1394,17 @@ public partial class MainWindow : Window
 
     private void SyncSoftPaperControls(SoftPaperSettings settings)
     {
+        settings.Normalize();
         _suppressSoftPaperEvents = true;
         SetSoftPaperEnabledCheck.IsChecked = settings.Enabled;
         SetSoftPaperStrengthSlider.Value = Math.Clamp(settings.Strength, 0.0, 1.0) * 100.0;
         SetSoftPaperWarmthSlider.Value = Math.Clamp(settings.Warmth, 0.0, 1.0) * 100.0;
         SetSoftPaperLevelSlider.Value = Math.Clamp(settings.PaperLevelPercent, 86, 96);
         SetSoftPaperGrainSlider.Value = Math.Clamp(settings.Grain, 0.0, 1.0) * 100.0;
-        SetSoftPaperFocusSlider.Value = Math.Clamp(settings.Focus, 0.0, 1.0) * 100.0;
+        SetSoftPaperFocusEnabledCheck.IsChecked = settings.FocusEnabled;
+        SetSoftPaperFocusSlider.Value = (settings.FocusEnabled
+            ? Math.Clamp(settings.Focus, 0.0, 1.0)
+            : SoftPaperSettings.DefaultFocus) * 100.0;
         _suppressSoftPaperEvents = false;
 
         UpdateSoftPaperLabels(settings);
@@ -1414,32 +1419,34 @@ public partial class MainWindow : Window
         SetSoftPaperWarmthVal.Text = $"{Math.Round(Math.Clamp(s.Warmth, 0.0, 1.0) * 100)}%";
         SetSoftPaperLevelVal.Text = $"{Math.Clamp(s.PaperLevelPercent, 86, 96)}%";
         SetSoftPaperGrainVal.Text = $"{Math.Round(Math.Clamp(s.Grain, 0.0, 1.0) * 100)}%";
-        SetSoftPaperFocusVal.Text = $"{Math.Round(Math.Clamp(s.Focus, 0.0, 1.0) * 100)}%";
+        SetSoftPaperFocusVal.Text = $"{Math.Round((s.FocusEnabled ? Math.Clamp(s.Focus, 0.0, 1.0) : SoftPaperSettings.DefaultFocus) * 100)}%";
         SetSoftPaperOptionsPanel.IsEnabled = s.Enabled;
         SetSoftPaperOptionsPanel.Opacity = s.Enabled ? 1.0 : 0.45;
+        bool focusOn = s.Enabled && s.FocusEnabled;
+        SetSoftPaperFocusOptionsPanel.IsEnabled = focusOn;
+        SetSoftPaperFocusOptionsPanel.Opacity = focusOn ? 1.0 : 0.45;
     }
 
     private void UpdateSoftPaperAvailability()
     {
-        bool available = SoftPaperEffect.CanRenderHere;
-        SetSoftPaperEnabledCheck.IsEnabled = available;
-        SetSoftPaperUnavailableNote.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
-        if (!available)
-        {
-            SetSoftPaperOptionsPanel.IsEnabled = false;
-            SetSoftPaperOptionsPanel.Opacity = 0.45;
-        }
+        SetSoftPaperEnabledCheck.IsEnabled = true;
+        SetSoftPaperUnavailableNote.Visibility = Visibility.Collapsed;
     }
 
-    private SoftPaperSettings ReadSoftPaperFromControls() => new()
+    private SoftPaperSettings ReadSoftPaperFromControls()
     {
-        Enabled = SetSoftPaperEnabledCheck.IsChecked == true,
-        Strength = Math.Round(SetSoftPaperStrengthSlider.Value / 100.0, 2),
-        Warmth = Math.Round(SetSoftPaperWarmthSlider.Value / 100.0, 2),
-        PaperLevelPercent = (int)Math.Round(SetSoftPaperLevelSlider.Value),
-        Grain = Math.Round(SetSoftPaperGrainSlider.Value / 100.0, 2),
-        Focus = Math.Round(SetSoftPaperFocusSlider.Value / 100.0, 2)
-    };
+        bool focusEnabled = SetSoftPaperFocusEnabledCheck.IsChecked == true;
+        return new SoftPaperSettings
+        {
+            Enabled = SetSoftPaperEnabledCheck.IsChecked == true,
+            Strength = Math.Round(SetSoftPaperStrengthSlider.Value / 100.0, 2),
+            Warmth = Math.Round(SetSoftPaperWarmthSlider.Value / 100.0, 2),
+            PaperLevelPercent = (int)Math.Round(SetSoftPaperLevelSlider.Value),
+            Grain = Math.Round(SetSoftPaperGrainSlider.Value / 100.0, 2),
+            FocusEnabled = focusEnabled,
+            Focus = focusEnabled ? Math.Round(SetSoftPaperFocusSlider.Value / 100.0, 2) : 0.0
+        };
+    }
 
     private void CommitSoftPaperSettings(bool save)
     {
@@ -1465,12 +1472,28 @@ public partial class MainWindow : Window
         CommitSoftPaperSettings(save: true);
     }
 
+    private void SoftPaperFocusEnabledCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSoftPaperEvents || !IsLoaded) return;
+        bool focusOn = SetSoftPaperFocusEnabledCheck.IsChecked == true;
+        // Keep the hidden slider in step with the value shown in the label while the band is
+        // off: enabling starts at the 70% default instead of a stale zero/invisible value.
+        if (!focusOn || SetSoftPaperFocusSlider.Value < 1.0)
+        {
+            _suppressSoftPaperEvents = true;
+            SetSoftPaperFocusSlider.Value = SoftPaperSettings.DefaultFocus * 100.0;
+            _suppressSoftPaperEvents = false;
+        }
+        CommitSoftPaperSettings(save: true);
+    }
+
     private static bool IsSoftPaperDefault(SoftPaperSettings s) =>
         !s.Enabled
         && Math.Abs(s.Strength - 1.0) < 1e-6
         && Math.Abs(s.Warmth - 0.55) < 1e-6
         && s.PaperLevelPercent == 91
         && Math.Abs(s.Grain - 0.35) < 1e-6
+        && !s.FocusEnabled
         && Math.Abs(s.Focus - 0.0) < 1e-6;
 
     private void SyncReaderSettingsPage(ReaderSettings r)
@@ -2732,7 +2755,24 @@ public partial class MainWindow : Window
     {
         // Releasing the middle button must not cancel autoscroll; a later click does that.
         if (_mdMiddleAutoScrolling && e.ChangedButton == MouseButton.Middle)
+        {
             e.Handled = true;
+            return;
+        }
+
+        if (e.ChangedButton == MouseButton.Left && _isMarkdownOpen)
+        {
+            // Let the viewer finish updating its TextSelection before reading it.
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+            {
+                if (!_isMarkdownOpen) return;
+                var selection = MarkdownViewer.Selection;
+                if (selection is null || selection.IsEmpty) return;
+                string selected = selection.Text;
+                if (!string.IsNullOrWhiteSpace(selected))
+                    AttachSelectedText(selected, pageIndex: null, isMarkdown: true);
+            });
+        }
     }
 
     private void MarkdownViewer_LostMouseCapture(object sender, MouseEventArgs e)
@@ -3311,7 +3351,7 @@ public partial class MainWindow : Window
         if (sender is FrameworkElement { DataContext: ThumbnailItem item })
         {
             int filterSig = PdfCanvas.InvertColors ? PdfCanvas.DarkFilter.ComputeSignature() : 0;
-            var key = new PageCacheKey(item.PageIndex, 25, PdfCanvas.RotationDegrees, PdfCanvas.InvertColors, filterSig, RenderTier.Thumbnail);
+            var key = new PageCacheKey(item.PageIndex, 25, PdfCanvas.RotationDegrees, PdfCanvas.InvertColors, filterSig, 0, RenderTier.Thumbnail);
             var cached = _cache.TryGetExact(key);
             if (cached is not null)
             {
@@ -3329,7 +3369,7 @@ public partial class MainWindow : Window
         int filterSig = PdfCanvas.InvertColors ? PdfCanvas.DarkFilter.ComputeSignature() : 0;
         for (int i = 0; i < _thumbnails.Count; i++)
         {
-            var key = new PageCacheKey(i, 25, PdfCanvas.RotationDegrees, PdfCanvas.InvertColors, filterSig, RenderTier.Thumbnail);
+            var key = new PageCacheKey(i, 25, PdfCanvas.RotationDegrees, PdfCanvas.InvertColors, filterSig, 0, RenderTier.Thumbnail);
             _thumbnails[i].Image = _cache.TryGetExact(key);
             if (_thumbnails[i].Image is null && i < 20)
             {
@@ -3709,6 +3749,7 @@ public partial class MainWindow : Window
         public ObservableCollection<ChatMessageItem> Messages { get; } = new();
         public ChatScopeMode ScopeMode { get; set; } = ChatScopeMode.EntirePdf;
         public bool ScopeChosen { get; set; }
+        public ChatSelectedContext? PendingContext { get; set; }
     }
 
     private const string ChatScopeEntirePdfLabel = "Entire PDF";
@@ -3880,28 +3921,172 @@ public partial class MainWindow : Window
     /// Sizes chat bubbles and typography from the panel's current width: compact when narrow,
     /// roomy when dragged wider, with caps so line lengths stay readable.
     /// </summary>
-    private void ApplyChatResponsiveLayout(double panelWidth)
+    private void ApplyChatResponsiveLayout(double panelWidth, bool force = false)
     {
         if (double.IsNaN(panelWidth) || panelWidth <= 0) panelWidth = ChatPanelDefaultWidth;
-        if (Math.Abs(panelWidth - _lastChatResponsiveWidth) < 0.5) return;
+        double fontScale = Math.Clamp(_recentFiles.State.ChatFontScale, ChatFontScaleMin, ChatFontScaleMax);
+        if (!force
+            && Math.Abs(panelWidth - _lastChatResponsiveWidth) < 0.5
+            && Math.Abs(fontScale - _lastChatFontScale) < 0.0005) return;
         _lastChatResponsiveWidth = panelWidth;
+        _lastChatFontScale = fontScale;
 
         double t = Math.Clamp((panelWidth - ChatPanelMinWidth) / (ChatPanelResponsiveReferenceWidth - ChatPanelMinWidth), 0, 1);
-        double messageFont = Math.Round(13.0 + t * 3.0, 1);
-        double inspectFont = Math.Round(Math.Clamp(messageFont - 2.2, 10.5, 13.5), 1);
-        double metaFont = Math.Round(Math.Clamp(messageFont - 3.2, 9.8, 12.2), 1);
-        double headingFont = Math.Round(Math.Clamp(inspectFont + 0.5, 11.5, 14), 1);
-        double inputFont = Math.Round(Math.Clamp(messageFont + 0.2, 13.2, 16.2), 1);
+
+        // Base typography at 100% chat zoom. Hierarchy is intentionally preserved when scaled:
+        // message body > headings/suggestions > inline meta/chips > chrome labels.
+        double messageBase = 13.5 + t * 2.5;
+        double inspectBase = Math.Clamp(messageBase - 2.0, 11.2, 14.0);
+        double metaBase = Math.Clamp(messageBase - 2.4, 11.2, 13.0);
+        double headingBase = Math.Clamp(inspectBase + 0.6, 12.5, 15.0);
+        double inputBase = Math.Clamp(messageBase + 0.5, 14.0, 16.5);
+        double suggestionBase = 13.5 + t * 0.5;
+
+        double s = fontScale;
+        double F(double baseSize) => Math.Round(baseSize * s, 1);
+        double L(double baseSize) => Math.Round(baseSize * s, 1);
+        Thickness T(double left, double top, double right, double bottom) =>
+            new(Math.Round(left * s, 1), Math.Round(top * s, 1), Math.Round(right * s, 1), Math.Round(bottom * s, 1));
 
         var resources = ChatPanel.Resources;
-        resources["ChatBubbleMaxWidth"] = Math.Round(Math.Clamp(panelWidth - 24, 260, ChatBubbleMaxWidthCap), 1);
-        resources["ChatMessageFontSize"] = messageFont;
-        resources["ChatMessageLineHeight"] = Math.Round(messageFont * 1.45, 1);
-        resources["ChatInspectFontSize"] = inspectFont;
-        resources["ChatInspectLineHeight"] = Math.Round(inspectFont * 1.42, 1);
-        resources["ChatInspectHeadingFontSize"] = headingFont;
-        resources["ChatMetaFontSize"] = metaFont;
-        resources["ChatInputFontSize"] = inputFont;
+
+        // Content typography.
+        resources["ChatMessageFontSize"] = F(messageBase);
+        resources["ChatMessageLineHeight"] = Math.Round(messageBase * 1.45 * s, 1);
+        resources["ChatInspectFontSize"] = F(inspectBase);
+        resources["ChatInspectLineHeight"] = Math.Round(inspectBase * 1.45 * s, 1);
+        resources["ChatInspectHeadingFontSize"] = F(headingBase);
+        resources["ChatMetaFontSize"] = F(metaBase);
+        resources["ChatInputFontSize"] = F(inputBase);
+        resources["ChatSuggestionFontSize"] = F(suggestionBase);
+        resources["ChatEmptyTitleFontSize"] = F(18.0);
+
+        // Chat chrome typography (header, scope prompt, setup controls) scales with the content.
+        resources["ChatHeaderTitleFontSize"] = F(15.0);
+        resources["ChatHeaderMetaFontSize"] = F(12.0);
+        resources["ChatHeaderIconFontSize"] = F(16.0);
+        resources["ChatScopeTitleFontSize"] = F(14.0);
+        resources["ChatScopeHintFontSize"] = F(12.0);
+        resources["ChatScopeHintLineHeight"] = Math.Round(12.0 * 1.5 * s, 1);
+        resources["ChatScopeButtonFontSize"] = F(12.5);
+        resources["ChatSetupLabelFontSize"] = F(12.0);
+        resources["ChatSetupControlFontSize"] = F(12.5);
+        resources["ChatSetupSmallFontSize"] = F(11.5);
+        resources["ChatSetupLinkFontSize"] = F(12.0);
+
+        // Layout measures scale alongside type so hierarchy, line length, and balance stay intact.
+        resources["ChatBubbleMaxWidth"] = Math.Round(Math.Clamp(panelWidth - 24, 260, ChatBubbleMaxWidthCap * s), 1);
+        ChatEmptyState.MaxWidth = Math.Round(380 * s, 1);
+
+        // Header spacing and glyphs.
+        resources["ChatHeaderPadding"] = T(14, 12, 12, 12);
+        resources["ChatHeaderIconSize"] = L(32);
+        resources["ChatHeaderIconMargin"] = T(0, 0, 11, 0);
+        resources["ChatHeaderDocMargin"] = T(0, 3, 0, 0);
+        resources["ChatHeaderButtonSize"] = L(30);
+        resources["ChatHeaderButtonMargin"] = T(4, 0, 0, 0);
+        resources["ChatClearGlyphSize"] = L(13);
+        resources["ChatSettingsGlyphSize"] = L(14);
+        resources["ChatCloseGlyphSize"] = L(11);
+
+        // Setup panel spacing.
+        resources["ChatSetupPadding"] = T(14, 12, 14, 11);
+        resources["ChatSetupLabelMargin"] = T(0, 0, 12, 0);
+        resources["ChatSetupRowLabelMargin"] = T(0, 8, 12, 0);
+        resources["ChatSetupRowControlMargin"] = T(0, 8, 0, 0);
+        resources["ChatSetupModelMargin"] = T(0, 8, 8, 0);
+        resources["ChatSetupControlHeight"] = L(30);
+        resources["ChatSetupInputPadding"] = T(9, 3, 9, 3);
+        resources["ChatSetupLoadButtonPadding"] = T(11, 3, 11, 3);
+        resources["ChatSetupSummaryMargin"] = T(0, 9, 0, 0);
+        resources["ChatSetupFooterMargin"] = T(0, 5, 0, 0);
+        resources["ChatSetupLinkPadding"] = T(6, 1, 6, 1);
+        resources["ChatSetupLinkMargin"] = T(6, 0, 0, 0);
+
+        // Scope prompt spacing.
+        resources["ChatScopePadding"] = T(14, 12, 14, 13);
+        resources["ChatScopeHintMargin"] = T(0, 4, 0, 0);
+        resources["ChatScopeActionsMargin"] = T(0, 11, 0, 0);
+        resources["ChatScopeButtonPadding"] = T(12, 6, 12, 6);
+        resources["ChatScopeButtonMargin"] = T(0, 0, 8, 0);
+
+        // Transcript spacing.
+        resources["ChatMessagesListPadding"] = T(8, 10, 8, 10);
+        resources["ChatBubbleRowMargin"] = T(2, 4, 2, 4);
+        resources["ChatBubblePadding"] = T(12, 10, 12, 10);
+        resources["ChatBubbleHeaderMargin"] = T(0, 0, 0, 5);
+        resources["ChatInspectLinkPadding"] = T(5, 0, 5, 0);
+        resources["ChatInspectLinkMargin"] = T(0, -2, -2, 0);
+        resources["ChatChipPadding"] = T(9, 4, 9, 4);
+        resources["ChatChipMargin"] = T(0, 0, 6, 6);
+        resources["ChatSourcesMargin"] = T(0, 7, 0, 0);
+        resources["ChatInspectPanelMargin"] = T(0, 8, 0, 0);
+        resources["ChatInspectPanelPadding"] = T(9, 8, 9, 8);
+        resources["ChatInspectCardPadding"] = T(8, 7, 8, 7);
+        resources["ChatInspectCardMargin"] = T(0, 0, 0, 7);
+
+        // Empty state spacing.
+        resources["ChatEmptyIconSize"] = L(48);
+        resources["ChatEmptyIconRadius"] = new CornerRadius(Math.Round(13 * s, 1));
+        resources["ChatEmptyIconMargin"] = T(0, 0, 0, 14);
+        resources["ChatEmptyIconFontSize"] = F(21.0);
+        resources["ChatEmptySubtitleMargin"] = T(0, 8, 0, 0);
+        resources["ChatEmptyActionsMargin"] = T(0, 18, 0, 0);
+        resources["ChatSuggestionPadding"] = T(12, 7, 12, 7);
+        resources["ChatSuggestionMargin"] = T(0, 0, 8, 8);
+
+        // Index progress spacing.
+        resources["ChatIndexProgressMargin"] = T(11, 0, 11, 10);
+        resources["ChatIndexProgressPadding"] = T(11, 9, 11, 10);
+        resources["ChatIndexProgressTextMargin"] = T(0, 3, 0, 6);
+
+        // Composer spacing.
+        resources["ChatComposerPadding"] = T(12, 10, 12, 11);
+        resources["ChatComposerBoxRadius"] = new CornerRadius(Math.Round(10 * s, 1));
+        resources["ChatComposerBoxPadding"] = T(5, 5, 5, 5);
+        resources["ChatInputMaxHeight"] = L(150);
+        resources["ChatInputMinHeight"] = L(42);
+        resources["ChatInputPadding"] = T(7, 9, 7, 9);
+        resources["ChatPlaceholderMargin"] = T(9, 10, 0, 0);
+        resources["ChatSelectionChipMargin"] = T(0, 0, 0, 6);
+        resources["ChatSelectionChipPadding"] = T(8, 5, 4, 5);
+        resources["ChatSelectionRemoveButtonSize"] = L(20);
+        resources["ChatSelectionRemoveGlyphSize"] = L(8);
+        resources["ChatSendButtonSize"] = L(36);
+        resources["ChatSendButtonMargin"] = T(6, 0, 0, 0);
+        resources["ChatSendGlyphSize"] = L(14);
+        resources["ChatComposerHintMargin"] = T(3, 8, 3, 0);
+        resources["ChatStopButtonPadding"] = T(10, 3, 10, 3);
+    }
+
+    private void ChatPanel_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if ((Keyboard.Modifiers & ModifierKeys.Control) == 0 || e.Delta == 0) return;
+        double current = _recentFiles.State.ChatFontScale;
+        double next = e.Delta > 0 ? current * ChatFontScaleStep : current / ChatFontScaleStep;
+        SetChatFontScale(next);
+        e.Handled = true;
+    }
+
+    /// <summary>
+    /// Scales chat typography (messages, metadata, inspector, composer) with Ctrl+scroll or
+    /// Ctrl+Shift+plus/minus. Returns true when the scale changed.
+    /// </summary>
+    private bool SetChatFontScale(double scale)
+    {
+        double clamped = Math.Round(Math.Clamp(scale, ChatFontScaleMin, ChatFontScaleMax), 3);
+        if (Math.Abs(clamped - _recentFiles.State.ChatFontScale) < 0.0005) return false;
+        _recentFiles.State.ChatFontScale = clamped;
+        double width = ChatPanel.ActualWidth > 0 ? ChatPanel.ActualWidth : ChatColumn.Width.Value;
+        ApplyChatResponsiveLayout(width, force: true);
+        _recentFiles.Save();
+        return true;
+    }
+
+    private void AdjustChatFontScale(double factor)
+    {
+        _recentFiles.State.ChatFontScale = Math.Clamp(_recentFiles.State.ChatFontScale, ChatFontScaleMin, ChatFontScaleMax);
+        SetChatFontScale(_recentFiles.State.ChatFontScale * factor);
     }
 
     private void SetChatPanelVisible(bool visible, bool save = true, bool focusInput = true)
@@ -3909,6 +4094,7 @@ public partial class MainWindow : Window
         if (ChatToggleButton.IsChecked != visible) ChatToggleButton.IsChecked = visible;
         ChatPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         ChatSplitter.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        ChatColumn.MaxWidth = GetMaxChatPanelWidth();
         double chatWidth = ClampChatPanelWidth(_recentFiles.State.ChatPanelWidth);
         ChatColumn.Width = visible
             ? new GridLength(chatWidth)
@@ -3962,6 +4148,7 @@ public partial class MainWindow : Window
         if (ChatPanel.Visibility == Visibility.Visible) _ = EnsureChatModelsLoadedAsync();
         UpdateChatEmptyState();
         UpdateChatComposerState();
+        UpdateChatSelectionChip();
     }
 
     private void UpdateChatForDocument()
@@ -3984,6 +4171,64 @@ public partial class MainWindow : Window
         }
         UpdateChatEmptyState();
         UpdateChatComposerState();
+        UpdateChatSelectionChip();
+    }
+
+    /// <summary>
+    /// Captures text the user selected in the open document and attaches it to the chat composer
+    /// as context for the next question.
+    /// </summary>
+    private void AttachSelectedText(string text, int? pageIndex, bool isMarkdown)
+    {
+        if (!HasActiveDocument || _activeChatSession is null) return;
+        string normalized = NormalizeSelectionText(text);
+        if (normalized.Length == 0) return;
+
+        _activeChatSession.PendingContext = new ChatSelectedContext(normalized, pageIndex, isMarkdown);
+        if (ChatPanel.Visibility != Visibility.Visible)
+            SetChatPanelVisible(true, focusInput: false);
+        UpdateChatSelectionChip();
+        UpdateChatComposerState();
+    }
+
+    private static string NormalizeSelectionText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        return text.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+    }
+
+    private void RemoveChatSelection_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activeChatSession is not null) _activeChatSession.PendingContext = null;
+        UpdateChatSelectionChip();
+        UpdateChatComposerState();
+        if (ChatPanel.Visibility == Visibility.Visible && HasActiveDocument)
+            ChatInputBox.Focus();
+    }
+
+    private void UpdateChatSelectionChip()
+    {
+        if (ChatSelectionChip is null || ChatSelectionChipText is null) return;
+        var context = HasActiveDocument ? _activeChatSession?.PendingContext : null;
+        if (context is null)
+        {
+            ChatSelectionChip.Visibility = Visibility.Collapsed;
+            ChatSelectionChipText.Text = string.Empty;
+            if (ChatSelectionTooltipText is not null) ChatSelectionTooltipText.Text = string.Empty;
+            return;
+        }
+
+        string preview = string.Join(' ', context.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (preview.Length > 70) preview = preview[..70].TrimEnd() + "…";
+        ChatSelectionChipText.Text = $"{context.LocationLabel}  “{preview}”";
+        if (ChatSelectionTooltipText is not null)
+        {
+            string tooltipText = context.Text.Length <= 1200
+                ? context.Text
+                : context.Text[..1200].TrimEnd() + "…";
+            ChatSelectionTooltipText.Text = $"{context.LocationLabel}\n\n{tooltipText}";
+        }
+        ChatSelectionChip.Visibility = Visibility.Visible;
     }
 
     private void UpdateChatEmptyState()
@@ -4036,9 +4281,14 @@ public partial class MainWindow : Window
         ChatStopButton.Visibility = _chatBusy ? Visibility.Visible : Visibility.Collapsed;
         ChatClearButton.IsEnabled = _activeChatSession is { Messages.Count: > 0 };
 
+        bool hasContext = _activeChatSession?.PendingContext is not null;
         ChatPlaceholderText.Text = !hasDocument
             ? "Open a document to ask questions…"
-            : _chatBusy ? "Snappy is answering…" : "Ask a question about this document…";
+            : _chatBusy
+                ? "Snappy is answering…"
+                : hasContext
+                    ? "Ask about the selected text…"
+                    : "Ask a question about this document…";
         ChatPlaceholderText.Visibility = string.IsNullOrEmpty(ChatInputBox.Text) ? Visibility.Visible : Visibility.Collapsed;
 
         ChatComposerHint.Text = _chatBusy
@@ -4321,6 +4571,8 @@ public partial class MainWindow : Window
     {
         CancelChat();
         _activeChatSession?.Messages.Clear();
+        if (_activeChatSession is not null) _activeChatSession.PendingContext = null;
+        UpdateChatSelectionChip();
         UpdateChatComposerState();
     }
 
@@ -4502,7 +4754,13 @@ public partial class MainWindow : Window
             .Select(message => (message.IsUser, Text: message.Text))
             .ToList();
 
+        var selectedContext = _activeChatSession.PendingContext;
         var userMessage = new ChatMessageItem(isUser: true) { Text = question };
+        if (selectedContext is not null)
+        {
+            userMessage.ContextLabel = selectedContext.LocationLabel;
+            userMessage.ContextText = selectedContext.Text;
+        }
         _activeChatSession.Messages.Add(userMessage);
         var assistant = new ChatMessageItem(isUser: false)
         {
@@ -4512,6 +4770,8 @@ public partial class MainWindow : Window
         _activeChatSession.Messages.Add(assistant);
 
         ChatInputBox.Clear();
+        _activeChatSession.PendingContext = null;
+        UpdateChatSelectionChip();
         ChatSetupPanel.Visibility = Visibility.Collapsed;
         ChatSettingsToggle.IsChecked = false;
         UpdateChatEmptyState();
@@ -4568,6 +4828,7 @@ public partial class MainWindow : Window
                 DecisionThreshold = threshold,
                 Source = source,
                 Question = question,
+                SelectedContext = selectedContext,
                 DocumentTitle = promptDocumentTitle,
                 IsMarkdown = _chatDocumentIsMarkdown,
                 History = history,
@@ -4675,13 +4936,15 @@ public partial class MainWindow : Window
                 message.Content,
                 message.ToolCalls is { Count: > 0 } ? DescribeToolCalls(message.ToolCalls) : null))
             .ToList();
+        int selectedCount = result.Chunks.Count(chunk => chunk.IsUserSelection);
         return new ChatResponseInspection
         {
             ChatModel = chatModel,
             EmbeddingModel = embeddingModel,
-            RetrievedCount = result.Chunks.Count,
+            RetrievedCount = result.Chunks.Count - selectedCount,
             RequestedPassages = settings.RetrievedPassages,
-            SentCount = result.Chunks.Count(chunk => chunk.IncludedInPrompt),
+            SentCount = result.Chunks.Count(chunk => chunk.IncludedInPrompt && !chunk.IsUserSelection),
+            SelectedContextCount = selectedCount,
             ContextUsedChars = result.ContextUsedChars,
             ContextBudgetChars = settings.ContextChars,
             HistoryMessageCount = historyCount,
@@ -4899,11 +5162,23 @@ public partial class MainWindow : Window
                     return;
                 case Key.OemPlus:
                 case Key.Add:
+                    if ((mods & ModifierKeys.Shift) != 0 && ChatPanel.Visibility == Visibility.Visible)
+                    {
+                        AdjustChatFontScale(ChatFontScaleStep);
+                        e.Handled = true;
+                        return;
+                    }
                     ZoomIn_Click(this, new RoutedEventArgs());
                     e.Handled = true;
                     return;
                 case Key.OemMinus:
                 case Key.Subtract:
+                    if ((mods & ModifierKeys.Shift) != 0 && ChatPanel.Visibility == Visibility.Visible)
+                    {
+                        AdjustChatFontScale(1.0 / ChatFontScaleStep);
+                        e.Handled = true;
+                        return;
+                    }
                     ZoomOut_Click(this, new RoutedEventArgs());
                     e.Handled = true;
                     return;

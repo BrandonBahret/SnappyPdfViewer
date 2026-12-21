@@ -33,7 +33,8 @@ public static class DocumentChatPromptBuilder
         IReadOnlyList<(bool IsUser, string Text)> history,
         string title,
         bool isMarkdown,
-        string? extraInstructions = null)
+        string? extraInstructions = null,
+        ChatSelectedContext? selectedContext = null)
     {
         string citationInstruction = isMarkdown
             ? "mention the relevant section title when it helps."
@@ -47,7 +48,10 @@ public static class DocumentChatPromptBuilder
             "You may call it more than once with different queries when that helps. " +
             "Do not call the tool for greetings, small talk, clarifying questions, or questions about the conversation itself. " +
             "Answer those directly in a natural, conversational way. " +
-            "When you use document excerpts, " + citationInstruction +
+            "When you use document excerpts, " + citationInstruction; 
+        if (HasSelectedContext(selectedContext))
+            systemPrompt += " The user attached text they selected from the document to their latest question; it is included below as authoritative document context. Use it directly when answering instead of searching for it again, and refer to its page when you rely on it.";
+        systemPrompt +=
             " If the excerpts do not contain the answer, say you could not find it in the document instead of guessing. " +
             "When the user asks for your opinion or interpretation, give a brief, thoughtful take grounded in the conversation and excerpts " +
             "rather than refusing; make clear it is your reading of the text, not a fact stated by the author. " +
@@ -60,10 +64,24 @@ public static class DocumentChatPromptBuilder
         {
             new("system", systemPrompt)
         };
+        if (HasSelectedContext(selectedContext))
+            messages.Add(new("system", FormatSelectedContext(selectedContext!, isMarkdown)));
         foreach (var turn in history)
             messages.Add(new(turn.IsUser ? "user" : "assistant", turn.Text));
         messages.Add(new("user", question));
         return messages;
+    }
+
+    private static bool HasSelectedContext(ChatSelectedContext? selectedContext) =>
+        selectedContext is not null && !string.IsNullOrWhiteSpace(selectedContext.Text);
+
+    /// <summary>Formats the text the user selected in the document as an explicit context message.</summary>
+    public static string FormatSelectedContext(ChatSelectedContext selectedContext, bool isMarkdown)
+    {
+        string location = isMarkdown || selectedContext.PageIndex is null
+            ? string.Empty
+            : $" (page {selectedContext.PageIndex.Value + 1})";
+        return $"Text the user selected from the document{location}:\n\n{selectedContext.Text.Trim()}";
     }
 
     public static List<OllamaChatMessage> Build(
@@ -86,7 +104,8 @@ public static class DocumentChatPromptBuilder
         bool isMarkdown,
         int maxContextChars = MaxContextChars,
         string? extraInstructions = null,
-        bool prefixExcerptTitles = false)
+        bool prefixExcerptTitles = false,
+        ChatSelectedContext? selectedContext = null)
     {
         string citationInstruction = isMarkdown
             ? "Mention the relevant section title when it helps."
@@ -98,7 +117,10 @@ public static class DocumentChatPromptBuilder
             "You can answer greetings, follow-up questions, and conversational asides naturally. " +
             "When the user asks for your opinion or interpretation, give a brief, thoughtful take grounded in the excerpts " +
             "rather than refusing; make clear it is your reading of the text, not a fact stated by the author. " +
-            citationInstruction +
+            citationInstruction;
+        if (HasSelectedContext(selectedContext))
+            systemPrompt += " The user attached text they selected from the document to their latest question; it is included below as authoritative document context and should take priority when answering.";
+        systemPrompt +=
             " If the excerpts do not contain the answer, say you could not find it in the document instead of guessing. " +
             "Be concise, clear, and well organized; short paragraphs and bullet points are welcome.";
         if (!string.IsNullOrWhiteSpace(extraInstructions))
@@ -108,11 +130,16 @@ public static class DocumentChatPromptBuilder
         {
             new("system", systemPrompt)
         };
+        if (HasSelectedContext(selectedContext))
+            messages.Add(new("system", FormatSelectedContext(selectedContext!, isMarkdown)));
 
+        int totalBudget = Math.Clamp(maxContextChars, 0, ChatSettings.MaxContextChars);
+        int selectionChars = HasSelectedContext(selectedContext) ? selectedContext!.Text.Trim().Length : 0;
+        int excerptBudget = Math.Max(0, totalBudget - selectionChars);
         var formatted = FormatExcerpts(
             passages,
             isMarkdown,
-            Math.Clamp(maxContextChars, ChatSettings.MinContextChars, ChatSettings.MaxContextChars),
+            excerptBudget,
             prefixExcerptTitles);
         if (formatted.Text.Length > 0)
             messages.Add(new("system", "Document excerpts (ordered by relevance):\n\n" + formatted.Text));

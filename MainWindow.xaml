@@ -1334,15 +1334,16 @@
                         Background="{StaticResource PanelBgBrush}"
                         BorderBrush="#2E3138"
                         BorderThickness="1,0,0,0"
-                        SizeChanged="ChatPanel_SizeChanged">
+                        SizeChanged="ChatPanel_SizeChanged"
+                        PreviewMouseWheel="ChatPanel_PreviewMouseWheel">
                     <Border.Resources>
                         <Style x:Key="ChatSourceChipStyle" TargetType="Button">
                             <Setter Property="Background" Value="#2B3340" />
                             <Setter Property="Foreground" Value="#BFD3EC" />
                             <Setter Property="BorderBrush" Value="#3C4B5F" />
                             <Setter Property="BorderThickness" Value="1" />
-                            <Setter Property="Padding" Value="8,3" />
-                            <Setter Property="Margin" Value="0,0,5,4" />
+                            <Setter Property="Padding" Value="{DynamicResource ChatChipPadding}" />
+                            <Setter Property="Margin" Value="{DynamicResource ChatChipMargin}" />
                             <Setter Property="FontSize" Value="{DynamicResource ChatMetaFontSize}" />
                             <Setter Property="Cursor" Value="Hand" />
                             <Setter Property="Template">
@@ -1367,9 +1368,9 @@
                             </Setter>
                         </Style>
                         <Style x:Key="ChatSuggestionStyle" TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
-                            <Setter Property="Padding" Value="10,6" />
-                            <Setter Property="FontSize" Value="{DynamicResource ChatInspectFontSize}" />
-                            <Setter Property="Margin" Value="0,0,6,6" />
+                            <Setter Property="Padding" Value="{DynamicResource ChatSuggestionPadding}" />
+                            <Setter Property="FontSize" Value="{DynamicResource ChatSuggestionFontSize}" />
+                            <Setter Property="Margin" Value="{DynamicResource ChatSuggestionMargin}" />
                         </Style>
                         <!-- Read-only, chrome-free text box so transcript messages can be selected and copied like normal text. -->
                         <Style x:Key="ChatMessageTextStyle" TargetType="TextBox">
@@ -1420,7 +1421,7 @@
                         </Grid.RowDefinitions>
 
                         <!-- Chat header -->
-                        <Border Grid.Row="0" Padding="12,10,8,10" BorderBrush="#2C2F36" BorderThickness="0,0,0,1">
+                        <Border Grid.Row="0" Padding="{DynamicResource ChatHeaderPadding}" BorderBrush="#2C2F36" BorderThickness="0,0,0,1">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
@@ -1429,40 +1430,40 @@
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <Border Grid.Column="0" Width="30" Height="30" CornerRadius="8" Background="#2B3544" Margin="0,0,10,0">
-                                    <TextBlock Text="✦" Foreground="{StaticResource AccentBrush}" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Border Grid.Column="0" Width="{DynamicResource ChatHeaderIconSize}" Height="{DynamicResource ChatHeaderIconSize}" CornerRadius="9" Background="#2B3544" Margin="{DynamicResource ChatHeaderIconMargin}">
+                                    <TextBlock Text="✦" Foreground="{StaticResource AccentBrush}" FontSize="{DynamicResource ChatHeaderIconFontSize}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                    <TextBlock Text="Chat with document" Foreground="{StaticResource TextPrimaryBrush}" FontSize="13.5" FontWeight="SemiBold" />
-                                    <TextBlock x:Name="ChatDocumentNameText" Text="No document open" Foreground="{StaticResource TextMutedBrush}" FontSize="10.5" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                                    <TextBlock Text="Chat with document" Foreground="{StaticResource TextPrimaryBrush}" FontSize="{DynamicResource ChatHeaderTitleFontSize}" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="ChatDocumentNameText" Text="No document open" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatHeaderMetaFontSize}" TextTrimming="CharacterEllipsis" Margin="{DynamicResource ChatHeaderDocMargin}" />
                                 </StackPanel>
-                                <Button x:Name="ChatClearButton" Grid.Column="2" Style="{StaticResource IconButtonStyle}" Width="28" Height="28" ToolTip="Clear conversation" Click="ClearChat_Click">
+                                <Button x:Name="ChatClearButton" Grid.Column="2" Style="{StaticResource IconButtonStyle}" Width="{DynamicResource ChatHeaderButtonSize}" Height="{DynamicResource ChatHeaderButtonSize}" Margin="{DynamicResource ChatHeaderButtonMargin}" ToolTip="Clear conversation" Click="ClearChat_Click">
                                     <Path Data="M3,4.5 H13 M5.5,4.5 V12.5 H10.5 V4.5 M6.3,2.5 H9.7 V4.5 H6.3 Z"
                                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                           StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                                          Width="13" Height="13" Stretch="Uniform" />
+                                          Width="{DynamicResource ChatClearGlyphSize}" Height="{DynamicResource ChatClearGlyphSize}" Stretch="Uniform" />
                                 </Button>
-                                <ToggleButton x:Name="ChatSettingsToggle" Grid.Column="3" Style="{StaticResource IconToggleStyle}" Width="28" Height="28" IsChecked="True" ToolTip="Show or hide model settings" Click="ChatSettingsToggle_Click">
+                                <ToggleButton x:Name="ChatSettingsToggle" Grid.Column="3" Style="{StaticResource IconToggleStyle}" Width="{DynamicResource ChatHeaderButtonSize}" Height="{DynamicResource ChatHeaderButtonSize}" Margin="{DynamicResource ChatHeaderButtonMargin}" IsChecked="True" ToolTip="Show or hide model settings" Click="ChatSettingsToggle_Click">
                                     <Path Data="M2,5 H14 M2,11 H14 M5,2.5 V7.5 M10.5,8.5 V13.5"
                                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}"
                                           StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          Width="14" Height="14" Stretch="Uniform" />
+                                          Width="{DynamicResource ChatSettingsGlyphSize}" Height="{DynamicResource ChatSettingsGlyphSize}" Stretch="Uniform" />
                                 </ToggleButton>
-                                <Button Grid.Column="4" Style="{StaticResource IconButtonStyle}" Width="28" Height="28" ToolTip="Close chat (Esc)" Click="CloseChat_Click">
+                                <Button Grid.Column="4" Style="{StaticResource IconButtonStyle}" Width="{DynamicResource ChatHeaderButtonSize}" Height="{DynamicResource ChatHeaderButtonSize}" Margin="{DynamicResource ChatHeaderButtonMargin}" ToolTip="Close chat (Esc)" Click="CloseChat_Click">
                                     <Path Data="M2,2 L10,10 M10,2 L2,10"
                                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                           StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          Width="11" Height="11" Stretch="Uniform" />
+                                          Width="{DynamicResource ChatCloseGlyphSize}" Height="{DynamicResource ChatCloseGlyphSize}" Stretch="Uniform" />
                                 </Button>
                             </Grid>
                         </Border>
 
                         <!-- Chat model / retrieval settings -->
-                        <Border x:Name="ChatSetupPanel" Grid.Row="1" Background="#23262B" BorderBrush="#30343C" BorderThickness="0,0,0,1" Padding="12,10,12,9">
+                        <Border x:Name="ChatSetupPanel" Grid.Row="1" Background="#23262B" BorderBrush="#30343C" BorderThickness="0,0,0,1" Padding="{DynamicResource ChatSetupPadding}">
                             <StackPanel>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="46" />
+                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
@@ -1473,44 +1474,44 @@
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
-                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Server" Foreground="{StaticResource TextMutedBrush}" FontSize="11" VerticalAlignment="Center" />
-                                    <TextBox x:Name="ChatEndpointBox" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource ChromeInputStyle}" Height="26" Padding="7,2" FontSize="11.5" Text="http://localhost:11434" ToolTip="Local Ollama server URL (cloud providers use Settings → Chat)" />
-                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Chat" Foreground="{StaticResource TextMutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,6,0,0" />
-                                    <ComboBox x:Name="ChatModelBox" Grid.Row="1" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" Height="26" Margin="0,6,6,0" ToolTip="Choose an installed Ollama chat model" SelectionChanged="ChatModelBox_SelectionChanged" />
-                                    <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource PresetButtonStyle}" Height="26" Padding="9,1" Margin="0,6,0,0" FontSize="11" Content="Load" Click="LoadChatModels_Click" ToolTip="Load installed models from Ollama" />
-                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="Index" Foreground="{StaticResource TextMutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,6,0,0" ToolTip="Embedding model used to index this document for retrieval" />
-                                    <ComboBox x:Name="ChatEmbeddingModelBox" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" Height="26" Margin="0,6,0,0" ToolTip="Choose an installed Ollama embedding model" SelectionChanged="ChatEmbeddingModelBox_SelectionChanged" />
-                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="Filter" Foreground="{StaticResource TextMutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,6,0,0" ToolTip="Optional decision model that filters irrelevant excerpts. Choose Off to disable." />
-                                    <ComboBox x:Name="ChatDecisionModelBox" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" Height="26" Margin="0,6,0,0" ToolTip="Optional decision model that filters irrelevant excerpts (Off disables)" SelectionChanged="ChatDecisionModelBox_SelectionChanged" />
-                                    <Grid x:Name="ChatScopeRow" Grid.Row="4" Grid.ColumnSpan="3" Margin="0,6,0,0" Visibility="Collapsed">
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Server" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatSetupLabelFontSize}" VerticalAlignment="Center" Margin="{DynamicResource ChatSetupLabelMargin}" />
+                                    <TextBox x:Name="ChatEndpointBox" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource ChromeInputStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" Padding="{DynamicResource ChatSetupInputPadding}" FontSize="{DynamicResource ChatSetupControlFontSize}" Text="http://localhost:11434" ToolTip="Local Ollama server URL (cloud providers use Settings → Chat)" />
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Chat" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatSetupLabelFontSize}" VerticalAlignment="Center" Margin="{DynamicResource ChatSetupRowLabelMargin}" />
+                                    <ComboBox x:Name="ChatModelBox" Grid.Row="1" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" FontSize="{DynamicResource ChatSetupControlFontSize}" Margin="{DynamicResource ChatSetupModelMargin}" ToolTip="Choose an installed Ollama chat model" SelectionChanged="ChatModelBox_SelectionChanged" />
+                                    <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource PresetButtonStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" Padding="{DynamicResource ChatSetupLoadButtonPadding}" Margin="{DynamicResource ChatSetupRowControlMargin}" FontSize="{DynamicResource ChatSetupControlFontSize}" Content="Load" Click="LoadChatModels_Click" ToolTip="Load installed models from Ollama" />
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="Index" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatSetupLabelFontSize}" VerticalAlignment="Center" Margin="{DynamicResource ChatSetupRowLabelMargin}" ToolTip="Embedding model used to index this document for retrieval" />
+                                    <ComboBox x:Name="ChatEmbeddingModelBox" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" FontSize="{DynamicResource ChatSetupControlFontSize}" Margin="{DynamicResource ChatSetupRowControlMargin}" ToolTip="Choose an installed Ollama embedding model" SelectionChanged="ChatEmbeddingModelBox_SelectionChanged" />
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="Filter" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatSetupLabelFontSize}" VerticalAlignment="Center" Margin="{DynamicResource ChatSetupRowLabelMargin}" ToolTip="Optional decision model that filters irrelevant excerpts. Choose Off to disable." />
+                                    <ComboBox x:Name="ChatDecisionModelBox" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" FontSize="{DynamicResource ChatSetupControlFontSize}" Margin="{DynamicResource ChatSetupRowControlMargin}" ToolTip="Optional decision model that filters irrelevant excerpts (Off disables)" SelectionChanged="ChatDecisionModelBox_SelectionChanged" />
+                                    <Grid x:Name="ChatScopeRow" Grid.Row="4" Grid.ColumnSpan="3" Margin="{DynamicResource ChatSetupRowControlMargin}" Visibility="Collapsed">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="46" />
+                                            <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="Scope" Foreground="{StaticResource TextMutedBrush}" FontSize="11" VerticalAlignment="Center" ToolTip="Whether chat considers the entire PDF or only the outline section you are reading" />
-                                        <ComboBox x:Name="ChatScopeBox" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" Height="26" ToolTip="Whether chat considers the entire PDF or only the section you are reading" SelectionChanged="ChatScopeBox_SelectionChanged" />
+                                        <TextBlock Grid.Column="0" Text="Scope" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatSetupLabelFontSize}" VerticalAlignment="Center" Margin="{DynamicResource ChatSetupLabelMargin}" ToolTip="Whether chat considers the entire PDF or only the outline section you are reading" />
+                                        <ComboBox x:Name="ChatScopeBox" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" FontSize="{DynamicResource ChatSetupControlFontSize}" ToolTip="Whether chat considers the entire PDF or only the section you are reading" SelectionChanged="ChatScopeBox_SelectionChanged" />
                                     </Grid>
                                 </Grid>
-                                <TextBlock x:Name="ChatPresetSummaryText" Text="Preset: Standard benchmark default" Foreground="#AEB6C4" FontSize="10" TextWrapping="Wrap" Margin="0,7,0,0" />
-                                <Grid Margin="0,3,0,0">
+                                <TextBlock x:Name="ChatPresetSummaryText" Text="Preset: Standard benchmark default" Foreground="#AEB6C4" FontSize="{DynamicResource ChatSetupSmallFontSize}" TextWrapping="Wrap" Margin="{DynamicResource ChatSetupSummaryMargin}" />
+                                <Grid Margin="{DynamicResource ChatSetupFooterMargin}">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="ChatModelsStatus" Grid.Column="0" Text="Load models from the selected providers, then choose a chat model." Foreground="{StaticResource TextMutedBrush}" FontSize="10" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                    <Button Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Chat settings…" FontSize="10.5" Padding="5,1" Margin="4,0,0,0" VerticalAlignment="Top" Click="OpenChatSettingsTab_Click" ToolTip="Open Settings → Chat" />
+                                    <TextBlock x:Name="ChatModelsStatus" Grid.Column="0" Text="Load models from the selected providers, then choose a chat model." Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatSetupSmallFontSize}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    <Button Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Chat settings…" FontSize="{DynamicResource ChatSetupLinkFontSize}" Padding="{DynamicResource ChatSetupLinkPadding}" Margin="{DynamicResource ChatSetupLinkMargin}" VerticalAlignment="Top" Click="OpenChatSettingsTab_Click" ToolTip="Open Settings → Chat" />
                                 </Grid>
                             </StackPanel>
                         </Border>
 
                         <!-- Scope prompt for outlined PDFs -->
-                        <Border x:Name="ChatScopePrompt" Grid.Row="2" Visibility="Collapsed" Background="#232F3D" BorderBrush="#344B66" BorderThickness="0,0,0,1" Padding="12,10,12,10">
+                        <Border x:Name="ChatScopePrompt" Grid.Row="2" Visibility="Collapsed" Background="#232F3D" BorderBrush="#344B66" BorderThickness="0,0,0,1" Padding="{DynamicResource ChatScopePadding}">
                             <StackPanel>
-                                <TextBlock Text="Which part of this PDF should chat consider?" Foreground="#E7EBF2" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                <TextBlock x:Name="ChatScopePromptHint" Foreground="#AEB6C4" FontSize="10.5" TextWrapping="Wrap" LineHeight="15" Margin="0,3,0,0" />
-                                <WrapPanel Margin="0,8,0,0">
-                                    <Button x:Name="ChatScopeWholeButton" Style="{StaticResource PresetButtonStyle}" Padding="10,4" FontSize="11" Margin="0,0,6,0" Content="Entire PDF" Click="ChatScopeWholeButton_Click" />
-                                    <Button x:Name="ChatScopeSectionButton" Style="{StaticResource PresetButtonStyle}" Padding="10,4" FontSize="11" Content="Current section" Click="ChatScopeSectionButton_Click" />
+                                <TextBlock Text="Which part of this PDF should chat consider?" Foreground="#E7EBF2" FontSize="{DynamicResource ChatScopeTitleFontSize}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock x:Name="ChatScopePromptHint" Foreground="#AEB6C4" FontSize="{DynamicResource ChatScopeHintFontSize}" TextWrapping="Wrap" LineHeight="{DynamicResource ChatScopeHintLineHeight}" Margin="{DynamicResource ChatScopeHintMargin}" />
+                                <WrapPanel Margin="{DynamicResource ChatScopeActionsMargin}">
+                                    <Button x:Name="ChatScopeWholeButton" Style="{StaticResource PresetButtonStyle}" Padding="{DynamicResource ChatScopeButtonPadding}" FontSize="{DynamicResource ChatScopeButtonFontSize}" Margin="{DynamicResource ChatScopeButtonMargin}" Content="Entire PDF" Click="ChatScopeWholeButton_Click" />
+                                    <Button x:Name="ChatScopeSectionButton" Style="{StaticResource PresetButtonStyle}" Padding="{DynamicResource ChatScopeButtonPadding}" FontSize="{DynamicResource ChatScopeButtonFontSize}" Content="Current section" Click="ChatScopeSectionButton_Click" />
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
@@ -1520,7 +1521,7 @@
                             <ListBox x:Name="ChatMessagesList"
                                      Background="Transparent"
                                      BorderThickness="0"
-                                     Padding="6,8"
+                                     Padding="{DynamicResource ChatMessagesListPadding}"
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                      ScrollViewer.VerticalScrollBarVisibility="Auto"
                                      ScrollViewer.CanContentScroll="False">
@@ -1541,7 +1542,7 @@
                                 </ListBox.ItemContainerStyle>
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
-                                        <Grid Margin="2,3">
+                                        <Grid Margin="{DynamicResource ChatBubbleRowMargin}">
                                             <Border x:Name="Bubble"
                                                     MaxWidth="{DynamicResource ChatBubbleMaxWidth}"
                                                     HorizontalAlignment="Left"
@@ -1549,10 +1550,10 @@
                                                     BorderBrush="#333841"
                                                     BorderThickness="1"
                                                     CornerRadius="10"
-                                                    Padding="11,9"
+                                                    Padding="{DynamicResource ChatBubblePadding}"
                                                     MouseLeftButtonUp="ChatBubble_MouseLeftButtonUp">
                                                 <StackPanel>
-                                                    <Grid Margin="0,0,0,4">
+                                                    <Grid Margin="{DynamicResource ChatBubbleHeaderMargin}">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="*" />
                                                             <ColumnDefinition Width="Auto" />
@@ -1562,8 +1563,8 @@
                                                                 Style="{StaticResource LinkButtonStyle}"
                                                                 Content="{Binding InspectLabel}"
                                                                 FontSize="{DynamicResource ChatMetaFontSize}"
-                                                                Padding="4,0"
-                                                                Margin="0,-2,-2,0"
+                                                                Padding="{DynamicResource ChatInspectLinkPadding}"
+                                                                Margin="{DynamicResource ChatInspectLinkMargin}"
                                                                 ToolTip="Show the chunks, retrieval scores, decision-model verdict, and full prompt behind this answer"
                                                                 Click="ChatInspect_Click"
                                                                 Visibility="{Binding HasInspection, Converter={StaticResource BoolToVis}}" />
@@ -1580,6 +1581,23 @@
                                                             </Style>
                                                         </TextBox.Style>
                                                     </TextBox>
+                                                    <Border Margin="0,7,0,0"
+                                                            Padding="8,6,8,6"
+                                                            CornerRadius="5"
+                                                            Background="#1D2B3B"
+                                                            BorderBrush="#35506E"
+                                                            BorderThickness="1"
+                                                            Visibility="{Binding HasContext, Converter={StaticResource BoolToVis}}">
+                                                        <Border.ToolTip>
+                                                            <ToolTip MaxWidth="360" Background="#23262B" BorderBrush="#3A414D" BorderThickness="1" Padding="10,8">
+                                                                <TextBlock Text="{Binding ContextText}" Foreground="#DCE3EE" FontSize="12" TextWrapping="Wrap" LineHeight="17" />
+                                                            </ToolTip>
+                                                        </Border.ToolTip>
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding ContextLabel}" Foreground="#8FB3DD" FontSize="{DynamicResource ChatMetaFontSize}" FontWeight="SemiBold" />
+                                                            <TextBlock Text="{Binding ContextPreview}" Foreground="#C9D6E8" FontSize="{DynamicResource ChatMetaFontSize}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                                        </StackPanel>
+                                                    </Border>
                                                     <controls:ChatMessageView MarkdownText="{Binding Text, Mode=OneWay}"
                                                                                IsStreaming="{Binding IsStreaming, Mode=OneWay}"
                                                                                IsError="{Binding IsError, Mode=OneWay}"
@@ -1598,7 +1616,7 @@
                                                     </controls:ChatMessageView>
                                                     <ProgressBar Height="2" IsIndeterminate="True" Margin="0,6,0,0" Foreground="{StaticResource AccentBrush}" Background="#3A3F48" BorderThickness="0"
                                                                  Visibility="{Binding IsStreaming, Converter={StaticResource BoolToVis}}" />
-                                                    <ItemsControl ItemsSource="{Binding Sources}" Margin="0,6,0,0"
+                                                    <ItemsControl ItemsSource="{Binding Sources}" Margin="{DynamicResource ChatSourcesMargin}"
                                                                   Visibility="{Binding HasSources, Converter={StaticResource BoolToVis}}">
                                                         <ItemsControl.ItemsPanel>
                                                             <ItemsPanelTemplate>
@@ -1624,8 +1642,8 @@
 
                                                     <!-- Response inspector: chunks, retrieval scores, decision verdicts, and full prompt -->
                                                     <Border x:Name="InspectPanel"
-                                                            Margin="0,7,0,0"
-                                                            Padding="8,7"
+                                                            Margin="{DynamicResource ChatInspectPanelMargin}"
+                                                            Padding="{DynamicResource ChatInspectPanelPadding}"
                                                             CornerRadius="7"
                                                             Background="#1C1F24"
                                                             BorderBrush="#3A4250"
@@ -1649,8 +1667,8 @@
                                                                                 BorderBrush="#343C48"
                                                                                 BorderThickness="1"
                                                                                 CornerRadius="6"
-                                                                                Padding="7,6"
-                                                                                Margin="0,0,0,6">
+                                                                                Padding="{DynamicResource ChatInspectCardPadding}"
+                                                                                Margin="{DynamicResource ChatInspectCardMargin}">
                                                                             <StackPanel>
                                                                                 <Grid>
                                                                                     <Grid.ColumnDefinitions>
@@ -1739,13 +1757,13 @@
                                 </ListBox.ItemTemplate>
                             </ListBox>
 
-                            <StackPanel x:Name="ChatEmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="22,0" MaxWidth="340">
-                                <Border Width="46" Height="46" CornerRadius="13" Background="#2B3544" HorizontalAlignment="Center" Margin="0,0,0,12">
-                                    <TextBlock Text="✦" Foreground="{StaticResource AccentBrush}" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <StackPanel x:Name="ChatEmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="22,0" MaxWidth="380">
+                                <Border Width="{DynamicResource ChatEmptyIconSize}" Height="{DynamicResource ChatEmptyIconSize}" CornerRadius="{DynamicResource ChatEmptyIconRadius}" Background="#2B3544" HorizontalAlignment="Center" Margin="{DynamicResource ChatEmptyIconMargin}">
+                                    <TextBlock Text="✦" Foreground="{StaticResource AccentBrush}" FontSize="{DynamicResource ChatEmptyIconFontSize}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock x:Name="ChatEmptyTitle" Text="Ask this document anything" Foreground="{StaticResource TextPrimaryBrush}" FontSize="16" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
-                                <TextBlock x:Name="ChatEmptySubtitle" Text="Answers are grounded in the document's text using local Ollama embeddings. Nothing leaves your machine." Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatInspectFontSize}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,0" LineHeight="{DynamicResource ChatInspectLineHeight}" />
-                                <WrapPanel HorizontalAlignment="Center" Margin="0,16,0,0">
+                                <TextBlock x:Name="ChatEmptyTitle" Text="Ask this document anything" Foreground="{StaticResource TextPrimaryBrush}" FontSize="{DynamicResource ChatEmptyTitleFontSize}" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
+                                <TextBlock x:Name="ChatEmptySubtitle" Text="Answers are grounded in the document's text using local Ollama embeddings. Nothing leaves your machine." Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatInspectFontSize}" TextAlignment="Center" TextWrapping="Wrap" Margin="{DynamicResource ChatEmptySubtitleMargin}" LineHeight="{DynamicResource ChatInspectLineHeight}" />
+                                <WrapPanel HorizontalAlignment="Center" Margin="{DynamicResource ChatEmptyActionsMargin}">
                                     <Button Style="{StaticResource ChatSuggestionStyle}" Content="Summarize this document" Tag="Summarize this document." Click="ChatSuggestion_Click" />
                                     <Button Style="{StaticResource ChatSuggestionStyle}" Content="Key takeaways" Tag="What are the key takeaways?" Click="ChatSuggestion_Click" />
                                     <Button Style="{StaticResource ChatSuggestionStyle}" Content="Explain simply" Tag="Explain the main ideas in simple terms." Click="ChatSuggestion_Click" />
@@ -1754,52 +1772,110 @@
                         </Grid>
 
                         <!-- Embedding/index progress -->
-                        <Border x:Name="ChatIndexProgressPanel" Grid.Row="4" Visibility="Collapsed" Margin="10,0,10,8" Padding="10,8" CornerRadius="7" Background="#292D35" BorderBrush="#3A414D" BorderThickness="1">
+                        <Border x:Name="ChatIndexProgressPanel" Grid.Row="4" Visibility="Collapsed" Margin="{DynamicResource ChatIndexProgressMargin}" Padding="{DynamicResource ChatIndexProgressPadding}" CornerRadius="7" Background="#292D35" BorderBrush="#3A414D" BorderThickness="1">
                             <StackPanel>
                                 <TextBlock x:Name="ChatIndexProgressTitle" Text="Mapping your document" Foreground="#E7EBF2" FontSize="{DynamicResource ChatInspectHeadingFontSize}" FontWeight="SemiBold" />
-                                <TextBlock x:Name="ChatIndexProgressText" Text="Turning pages into little meaning-maps…" Foreground="#AEB6C4" FontSize="{DynamicResource ChatMetaFontSize}" Margin="0,2,0,5" TextWrapping="Wrap" />
+                                <TextBlock x:Name="ChatIndexProgressText" Text="Turning pages into little meaning-maps…" Foreground="#AEB6C4" FontSize="{DynamicResource ChatMetaFontSize}" Margin="{DynamicResource ChatIndexProgressTextMargin}" TextWrapping="Wrap" />
                                 <ProgressBar x:Name="ChatIndexProgressBar" Height="3" Minimum="0" Maximum="1" Value="0" IsIndeterminate="True" Foreground="#8EB8F2" Background="#424854" BorderThickness="0" />
                             </StackPanel>
                         </Border>
 
                         <!-- Composer -->
-                        <Border Grid.Row="5" Padding="10,8,10,9" BorderBrush="#2C2F36" BorderThickness="0,1,0,0">
+                        <Border Grid.Row="5" Padding="{DynamicResource ChatComposerPadding}" BorderBrush="#2C2F36" BorderThickness="0,1,0,0">
                             <StackPanel>
-                                <Border Background="#24272C" BorderBrush="#383D46" BorderThickness="1" CornerRadius="9" Padding="4">
+                                <Border Background="#24272C" BorderBrush="#383D46" BorderThickness="1" CornerRadius="{DynamicResource ChatComposerBoxRadius}" Padding="{DynamicResource ChatComposerBoxPadding}">
                                     <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <Grid Grid.Column="0">
-                                            <TextBox x:Name="ChatInputBox"
-                                                     Background="Transparent"
-                                                     BorderThickness="0"
-                                                     Foreground="{StaticResource TextPrimaryBrush}"
-                                                     CaretBrush="{StaticResource TextPrimaryBrush}"
-                                                     SelectionBrush="#4A6A92"
-                                                     FontSize="{DynamicResource ChatInputFontSize}"
-                                                     TextWrapping="Wrap"
-                                                     AcceptsReturn="True"
-                                                     MaxHeight="140"
-                                                     MinHeight="38"
-                                                     Padding="6,7"
-                                                     VerticalContentAlignment="Top"
-                                                     TextChanged="ChatInput_TextChanged"
-                                                     PreviewKeyDown="ChatInputBox_PreviewKeyDown" />
-                                            <TextBlock x:Name="ChatPlaceholderText" Text="Ask a question about this document…" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatInputFontSize}" Margin="8,8,0,0" VerticalAlignment="Top" IsHitTestVisible="False" />
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <Border x:Name="ChatSelectionChip"
+                                                Grid.Row="0"
+                                                Visibility="Collapsed"
+                                                Background="#2B3340"
+                                                BorderBrush="#3C4B5F"
+                                                BorderThickness="1"
+                                                CornerRadius="6"
+                                                Padding="{DynamicResource ChatSelectionChipPadding}"
+                                                Margin="{DynamicResource ChatSelectionChipMargin}"
+                                                ToolTipService.ShowDuration="60000">
+                                            <Border.ToolTip>
+                                                <ToolTip MaxWidth="380" Background="#23262B" BorderBrush="#3A414D" BorderThickness="1" Padding="10,8">
+                                                    <TextBlock x:Name="ChatSelectionTooltipText" Foreground="#DCE3EE" FontSize="12" TextWrapping="Wrap" LineHeight="17" />
+                                                </ToolTip>
+                                            </Border.ToolTip>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0"
+                                                           Text="❝"
+                                                           Foreground="{StaticResource AccentBrush}"
+                                                           FontSize="{DynamicResource ChatMetaFontSize}"
+                                                           Margin="0,0,6,0"
+                                                           VerticalAlignment="Center" />
+                                                <TextBlock x:Name="ChatSelectionChipText"
+                                                           Grid.Column="1"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="#BFD3EC"
+                                                           FontSize="{DynamicResource ChatMetaFontSize}"
+                                                           VerticalAlignment="Center" />
+                                                <Button x:Name="ChatSelectionRemoveButton"
+                                                        Grid.Column="2"
+                                                        Style="{StaticResource LinkButtonStyle}"
+                                                        Width="{DynamicResource ChatSelectionRemoveButtonSize}"
+                                                        Height="{DynamicResource ChatSelectionRemoveButtonSize}"
+                                                        Padding="0"
+                                                        Margin="4,0,0,0"
+                                                        VerticalAlignment="Center"
+                                                        ToolTip="Remove selected text from this question"
+                                                        Click="RemoveChatSelection_Click">
+                                                    <Path Data="M2,2 L8,8 M8,2 L2,8"
+                                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                          StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                          Width="{DynamicResource ChatSelectionRemoveGlyphSize}"
+                                                          Height="{DynamicResource ChatSelectionRemoveGlyphSize}"
+                                                          Stretch="Uniform" />
+                                                </Button>
+                                            </Grid>
+                                        </Border>
+                                        <Grid Grid.Row="1">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid Grid.Column="0">
+                                                <TextBox x:Name="ChatInputBox"
+                                                         Background="Transparent"
+                                                         BorderThickness="0"
+                                                         Foreground="{StaticResource TextPrimaryBrush}"
+                                                         CaretBrush="{StaticResource TextPrimaryBrush}"
+                                                         SelectionBrush="#4A6A92"
+                                                         FontSize="{DynamicResource ChatInputFontSize}"
+                                                         TextWrapping="Wrap"
+                                                         AcceptsReturn="True"
+                                                         MaxHeight="{DynamicResource ChatInputMaxHeight}"
+                                                         MinHeight="{DynamicResource ChatInputMinHeight}"
+                                                         Padding="{DynamicResource ChatInputPadding}"
+                                                         VerticalContentAlignment="Top"
+                                                         TextChanged="ChatInput_TextChanged"
+                                                         PreviewKeyDown="ChatInputBox_PreviewKeyDown" />
+                                                <TextBlock x:Name="ChatPlaceholderText" Text="Ask a question about this document…" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatInputFontSize}" Margin="{DynamicResource ChatPlaceholderMargin}" VerticalAlignment="Top" IsHitTestVisible="False" />
+                                            </Grid>
+                                            <Button x:Name="ChatSendButton" Grid.Column="1" Style="{StaticResource PrimaryPillButtonStyle}" Width="{DynamicResource ChatSendButtonSize}" Height="{DynamicResource ChatSendButtonSize}" Padding="0" Margin="{DynamicResource ChatSendButtonMargin}" VerticalAlignment="Bottom" ToolTip="Send (Enter)" Click="SendChat_Click">
+                                                <Path Data="M8,13 V3 M3.5,7.5 L8,3 L12.5,7.5"
+                                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                      StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                                      Width="{DynamicResource ChatSendGlyphSize}" Height="{DynamicResource ChatSendGlyphSize}" Stretch="Uniform" />
+                                            </Button>
                                         </Grid>
-                                        <Button x:Name="ChatSendButton" Grid.Column="1" Style="{StaticResource PrimaryPillButtonStyle}" Width="34" Height="34" Padding="0" Margin="4,0,0,0" VerticalAlignment="Bottom" ToolTip="Send (Enter)" Click="SendChat_Click">
-                                            <Path Data="M8,13 V3 M3.5,7.5 L8,3 L12.5,7.5"
-                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                                  StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                                                  Width="13" Height="13" Stretch="Uniform" />
-                                        </Button>
                                     </Grid>
                                 </Border>
-                                <Grid Margin="2,6,2,0">
+                                <Grid Margin="{DynamicResource ChatComposerHintMargin}">
                                     <TextBlock x:Name="ChatComposerHint" Text="Enter to send · Shift+Enter for a new line" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatMetaFontSize}" VerticalAlignment="Center" />
-                                    <Button x:Name="ChatStopButton" HorizontalAlignment="Right" Style="{StaticResource PresetButtonStyle}" Padding="9,2" FontSize="{DynamicResource ChatMetaFontSize}" Content="Stop" Visibility="Collapsed" Click="StopChat_Click" />
+                                    <Button x:Name="ChatStopButton" HorizontalAlignment="Right" Style="{StaticResource PresetButtonStyle}" Padding="{DynamicResource ChatStopButtonPadding}" FontSize="{DynamicResource ChatMetaFontSize}" Content="Stop" Visibility="Collapsed" Click="StopChat_Click" />
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -2029,7 +2105,7 @@
                                                       Content="Soft Paper (eases glare on bright pages)"
                                                       Click="SoftPaperCheck_Click" />
                                             <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,3,0,10"
-                                                       Text="A GPU display pass over PDF pages in light mode: warm paper stock, capped peak white, ink lifted off pure black, and fine grain. Dark mode and Markdown are unaffected, and cached pages are not re-rendered." />
+                                                       Text="A page filter over PDF pages in light mode: warm paper stock, capped peak white, ink lifted off pure black, and fine grain. Dark mode and Markdown are unaffected." />
                                             <TextBlock x:Name="SetSoftPaperUnavailableNote"
                                                        Style="{StaticResource SettingsHintStyle}"
                                                        Foreground="#D9A66A"
@@ -2142,30 +2218,36 @@
                                                             ValueChanged="SoftPaperSettingsChanged" />
                                                 </Grid>
 
-                                                <Grid Margin="0,0,0,2">
+                                                <Grid Margin="0,2,0,2">
                                                     <Grid.RowDefinitions>
                                                         <RowDefinition Height="Auto" />
                                                         <RowDefinition Height="Auto" />
                                                         <RowDefinition Height="Auto" />
                                                     </Grid.RowDefinitions>
-                                                    <Grid Grid.Row="0">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="*" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <TextBlock Grid.Column="0" Text="Focus band" Style="{StaticResource SettingsLabelStyle}" />
-                                                        <TextBox x:Name="SetSoftPaperFocusVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
-                                                                 Tag="{Binding ElementName=SetSoftPaperFocusSlider}" Text="0%"
-                                                                 ToolTip="Type a value and press Enter (0–100%)"
-                                                                 LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
-                                                        <Button x:Name="SetSoftPaperFocusReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
-                                                                Margin="3,0,0,0" Tag="{Binding ElementName=SetSoftPaperFocusSlider}" ToolTip="Reset to default (0%)" Click="SliderReset_Click" />
-                                                    </Grid>
-                                                    <TextBlock Grid.Row="1" Text="Softly dims everything outside a reading band at the middle of the viewport (0% = off)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
-                                                    <Slider Grid.Row="2" x:Name="SetSoftPaperFocusSlider" Style="{StaticResource ModernSliderStyle}" Tag="0"
-                                                            Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
-                                                            ValueChanged="SoftPaperSettingsChanged" />
+                                                    <CheckBox Grid.Row="0" x:Name="SetSoftPaperFocusEnabledCheck"
+                                                              Style="{StaticResource SettingsCheckBoxStyle}"
+                                                              Content="Focus band"
+                                                              Click="SoftPaperFocusEnabledCheck_Click" />
+                                                    <TextBlock Grid.Row="1" Text="Dims everything outside a reading band at the middle of the viewport." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                    <StackPanel Grid.Row="2" x:Name="SetSoftPaperFocusOptionsPanel" Margin="0,4,0,0">
+                                                        <Grid Margin="0,0,0,3">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Grid.Column="0" Text="Band strength" Style="{StaticResource SettingsLabelStyle}" />
+                                                            <TextBox x:Name="SetSoftPaperFocusVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                                     Tag="{Binding ElementName=SetSoftPaperFocusSlider}" Text="70%"
+                                                                     ToolTip="Type a value and press Enter (0–100%)"
+                                                                     LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                            <Button x:Name="SetSoftPaperFocusReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                                    Margin="3,0,0,0" Tag="{Binding ElementName=SetSoftPaperFocusSlider}" ToolTip="Reset to default (70%)" Click="SliderReset_Click" />
+                                                        </Grid>
+                                                        <Slider x:Name="SetSoftPaperFocusSlider" Style="{StaticResource ModernSliderStyle}" Tag="70"
+                                                                Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                                ValueChanged="SoftPaperSettingsChanged" />
+                                                    </StackPanel>
                                                 </Grid>
                                             </StackPanel>
                                         </StackPanel>

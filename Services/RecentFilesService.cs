@@ -69,6 +69,7 @@ public sealed class RecentFilesService
                 loaded.ChatDecisionModel = (loaded.ChatDecisionModel ?? string.Empty).Trim();
                 loaded.Llm ??= new AiProviderSettings();
                 loaded.SoftPaper ??= new SoftPaperSettings();
+                loaded.SoftPaper.Normalize();
                 loaded.Embedding ??= new AiProviderSettings();
                 loaded.Decision ??= new AiProviderSettings();
                 loaded.Llm.Normalize();
@@ -96,6 +97,7 @@ public sealed class RecentFilesService
             State.Chat.Normalize();
             State.ChatDecisionModel = (State.ChatDecisionModel ?? string.Empty).Trim();
             State.SoftPaper ??= new SoftPaperSettings();
+            State.SoftPaper.Normalize();
             State.Llm ??= new AiProviderSettings();
             State.Embedding ??= new AiProviderSettings();
             State.Decision ??= new AiProviderSettings();

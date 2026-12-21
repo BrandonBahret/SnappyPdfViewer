@@ -14,6 +14,8 @@ public sealed record ChatAgentRequest
     public double DecisionThreshold { get; init; }
     public required IDocumentTextSource Source { get; init; }
     public required string Question { get; init; }
+    /// <summary>Document text the user explicitly selected to use as context for this question.</summary>
+    public ChatSelectedContext? SelectedContext { get; init; }
     public required string DocumentTitle { get; init; }
     public bool IsMarkdown { get; init; }
     public IReadOnlyList<(bool IsUser, string Text)> History { get; init; } = Array.Empty<(bool, string)>();
@@ -77,13 +79,6 @@ public sealed class DocumentChatAgent
 
     public async Task<ChatAgentResult> RunAsync(ChatAgentRequest request, CancellationToken token)
     {
-        var messages = DocumentChatPromptBuilder.BuildAgentic(
-            request.Question,
-            request.History,
-            request.DocumentTitle,
-            request.IsMarkdown,
-            request.Settings.ExtraInstructions);
-
         var traces = new List<ChatRetrievalTrace>();
         var toolQueries = new List<string>();
         var answer = new StringBuilder();
@@ -92,13 +87,37 @@ public sealed class DocumentChatAgent
             request.Settings.ContextChars,
             ChatSettings.MinContextChars,
             ChatSettings.MaxContextChars);
+
+        // Explicitly selected text is authoritative context: include it first and spend the
+        // remaining context budget on any document retrieval the model asks for.
+        ChatSelectedContext? promptSelection = null;
+        string selectedTrimmed = request.SelectedContext?.Text?.Trim() ?? string.Empty;
+        if (selectedTrimmed.Length > 0)
+        {
+            if (selectedTrimmed.Length > remainingContext)
+                selectedTrimmed = selectedTrimmed[..remainingContext].TrimEnd();
+            if (selectedTrimmed.Length > 0)
+            {
+                promptSelection = request.SelectedContext! with { Text = selectedTrimmed };
+                remainingContext -= selectedTrimmed.Length;
+            }
+        }
+
+        var messages = DocumentChatPromptBuilder.BuildAgentic(
+            request.Question,
+            request.History,
+            request.DocumentTitle,
+            request.IsMarkdown,
+            request.Settings.ExtraInstructions,
+            promptSelection);
+
         int toolCallCount = 0;
         bool usedTools = false;
 
         if (!request.ToolCallingSupported)
         {
             return await RunFallbackAsync(
-                request, messages, traces, toolQueries, answer,
+                request, promptSelection, messages, traces, toolQueries, answer,
                 remainingContext, seenSentPassages,
                 fallbackUsed: true,
                 fallbackReason: "The selected chat model does not support tool calling.",
@@ -145,7 +164,7 @@ public sealed class DocumentChatAgent
                 if (answer.Length == 0 && round == 1)
                 {
                     return await RunFallbackAsync(
-                        request, messages, traces, toolQueries, answer,
+                        request, promptSelection, messages, traces, toolQueries, answer,
                         remainingContext, seenSentPassages,
                         fallbackUsed: true,
                         fallbackReason: ex.Message,
@@ -161,7 +180,7 @@ public sealed class DocumentChatAgent
                     // Some endpoints accept the tool schema but silently ignore it. Use the
                     // classic grounded path so the answer still has document context.
                     return await RunFallbackAsync(
-                        request, messages, traces, toolQueries, answer,
+                        request, promptSelection, messages, traces, toolQueries, answer,
                         remainingContext, seenSentPassages,
                         fallbackUsed: true,
                         fallbackReason: "The selected chat model did not use the document tool.",
@@ -255,11 +274,12 @@ public sealed class DocumentChatAgent
         }
 
         return BuildResult(request, answer, messages, traces, toolQueries, toolCallCount, usedTools,
-            fallbackUsed: false, fallbackReason: null);
+            fallbackUsed: false, fallbackReason: null, promptSelection: promptSelection);
     }
 
     private async Task<ChatAgentResult> RunFallbackAsync(
         ChatAgentRequest request,
+        ChatSelectedContext? promptSelection,
         List<OllamaChatMessage> messages,
         List<ChatRetrievalTrace> traces,
         List<string> toolQueries,
@@ -275,17 +295,19 @@ public sealed class DocumentChatAgent
         request.OnStatus?.Invoke("Searching the document for the best excerpts…");
         var result = await RetrieveAndFilterAsync(request, request.Question, token);
         var eligible = result.Eligible.Select(item => item.Passage).ToList();
+        int selectionChars = promptSelection?.Text.Length ?? 0;
         var prompt = DocumentChatPromptBuilder.BuildWithSelection(
             request.Question,
             eligible,
             request.History,
             request.DocumentTitle,
             request.IsMarkdown,
-            Math.Min(request.Settings.ContextChars, remainingContext),
+            Math.Min(request.Settings.ContextChars, remainingContext + selectionChars),
             request.Settings.ExtraInstructions,
-            request.Settings.PrefixExcerptTitles);
+            request.Settings.PrefixExcerptTitles,
+            promptSelection);
 
-        if (result.Retrieved.Count == 0)
+        if (result.Retrieved.Count == 0 && promptSelection is null)
         {
             traces.Add(new ChatRetrievalTrace(
                 0,
@@ -299,10 +321,10 @@ public sealed class DocumentChatAgent
             messages.Clear();
             messages.AddRange(prompt.Messages);
             return BuildResult(request, answer, messages, traces, toolQueries, toolCallCount, usedTools,
-                fallbackUsed, fallbackReason);
+                fallbackUsed, fallbackReason, promptSelection);
         }
 
-        if (result.DecisionApplied && result.Eligible.Count == 0)
+        if (result.DecisionApplied && result.Eligible.Count == 0 && promptSelection is null)
         {
             string decisionModel = request.DecisionConfig?.Model ?? "the decision model";
             answer.Append(
@@ -321,7 +343,7 @@ public sealed class DocumentChatAgent
             messages.Clear();
             messages.AddRange(prompt.Messages);
             return BuildResult(request, answer, messages, traces, toolQueries, toolCallCount, usedTools,
-                fallbackUsed, fallbackReason);
+                fallbackUsed, fallbackReason, promptSelection);
         }
 
         var sentTextByPassage = new Dictionary<DocumentPassage, string>();
@@ -366,7 +388,7 @@ public sealed class DocumentChatAgent
         }
 
         return BuildResult(request, answer, messages, traces, toolQueries, toolCallCount, usedTools,
-            fallbackUsed, fallbackReason);
+            fallbackUsed, fallbackReason, promptSelection);
     }
 
     private async Task<RetrievalResult> RetrieveAndFilterAsync(
@@ -487,9 +509,10 @@ public sealed class DocumentChatAgent
         int toolCallCount,
         bool usedTools,
         bool fallbackUsed,
-        string? fallbackReason)
+        string? fallbackReason,
+        ChatSelectedContext? promptSelection = null)
     {
-        var chunks = BuildChunks(request, traces);
+        var chunks = BuildChunks(request, traces, promptSelection);
         var includedPassages = chunks
             .Where(chunk => chunk.IncludedInPrompt)
             .Select(chunk => new DocumentPassage(chunk.PageIndex, chunk.SentText, chunk.Title))
@@ -521,11 +544,30 @@ public sealed class DocumentChatAgent
 
     private static IReadOnlyList<ChatContextChunk> BuildChunks(
         ChatAgentRequest request,
-        IReadOnlyList<ChatRetrievalTrace> traces)
+        IReadOnlyList<ChatRetrievalTrace> traces,
+        ChatSelectedContext? promptSelection)
     {
         var chunks = new List<ChatContextChunk>();
         var seen = new HashSet<DocumentPassage>();
         int order = 0;
+        if (promptSelection is not null && !string.IsNullOrWhiteSpace(promptSelection.Text))
+        {
+            order++;
+            bool hasPage = !promptSelection.IsMarkdown && promptSelection.PageIndex is not null;
+            chunks.Add(new ChatContextChunk
+            {
+                Order = order,
+                PageIndex = hasPage ? promptSelection.PageIndex!.Value : -1,
+                PageLabel = hasPage ? $"p. {promptSelection.PageIndex!.Value + 1}" : "Selected text",
+                Title = hasPage ? "Selected text" : string.Empty,
+                Text = promptSelection.Text,
+                SentText = promptSelection.Text,
+                IncludedInPrompt = true,
+                IsUserSelection = true,
+                ToolQuery = "User selection",
+                ToolRound = 0
+            });
+        }
         foreach (var trace in traces)
         {
             for (int i = 0; i < trace.Retrieved.Count; i++)

@@ -6,7 +6,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using SnappyPdfViewer.Effects;
 using SnappyPdfViewer.Models;
 using SnappyPdfViewer.Services;
 
@@ -67,7 +66,14 @@ public sealed class PdfCanvasControl : FrameworkElement
     private bool _invertColors;
     private DarkFilterSettings _darkFilter = DarkFilterSettings.PresetCharcoal();
     private SoftPaperSettings _softPaper = new();
-    private SoftPaperEffect? _softPaperEffect;
+    private int _softPaperSignature;
+    private const int FocusDitherSize = 16;
+    private static readonly byte[] FocusBayer16 = BuildBayer16();
+    private Brush? _focusOverlayBrush;
+    private double _focusOverlayAmount = -1.0;
+    private double _focusOverlayDpi;
+    private double _focusOverlayViewHeight;
+    private int _focusOverlayPixelHeight;
     private double _scrollX;
     private double _scrollY;
     private double _targetScrollX;
@@ -144,13 +150,14 @@ public sealed class PdfCanvasControl : FrameworkElement
     public event Action<bool>? AutoScrollChanged;
     public event Action<InternalPageLink>? InternalLinkNavigationRequested;
     public event Action<bool>? HistoryNavigationRequested; // true = back, false = forward
+    public event Action<string, int>? TextSelected; // selected text, page index
 
     public double Zoom => _zoom;
     public int RotationDegrees => _rotationDegrees;
     public bool InvertColors => _invertColors;
     public DarkFilterSettings DarkFilter => _darkFilter;
     public SoftPaperSettings SoftPaper => _softPaper;
-    public bool SoftPaperActive => _softPaperEffect is not null && ReferenceEquals(Effect, _softPaperEffect);
+    public bool SoftPaperActive => _softPaper.Enabled && !_invertColors;
     public bool SmoothScrolling => _smoothScrolling;
     public bool VSyncEnabled => _vsyncEnabled;
     public bool ShowPageShadow => _showPageShadow;
@@ -234,10 +241,6 @@ public sealed class PdfCanvasControl : FrameworkElement
         ctx.Items.Add(new Separator());
         ctx.Items.Add(clearItem);
         ContextMenu = ctx;
-
-        // RenderCapability is only guaranteed to reflect the real tier once the visual is
-        // connected to a presentation source, so re-evaluate any pending shader effect on load.
-        Loaded += (_, _) => UpdateSoftPaperEffect();
     }
 
     public void Attach(PdfDocumentEngine engine, PageCacheService cache)
@@ -273,7 +276,7 @@ public sealed class PdfCanvasControl : FrameworkElement
         _searchHighlightRects = Array.Empty<Rect>();
         _hoveredInternalLink = null;
         _hoveredLinkPage = -1;
-        UpdateFilterSignature();
+        UpdateStyleSignatures();
         _lastRenderMs = 0;
         _averageRenderMs = 0;
         _renderCount = 0;
@@ -558,41 +561,180 @@ public sealed class PdfCanvasControl : FrameworkElement
     {
         if (_invertColors == invert) return;
         _invertColors = invert;
-        UpdateSoftPaperEffect();
-        UpdateFilterSignature();
+        UpdateStyleSignatures();
+        _renderDebounceTimer.Stop();
         ScheduleVisibleRenders();
         InvalidateVisual();
     }
 
     /// <summary>
-    /// Applies the light-mode "Soft Paper" comfort shader. The effect is a pure GPU display
-    /// pass over the canvas, so it never alters page bitmaps, the render cache, or thumbnails.
-    /// It is bypassed while dark reading mode is active and when WPF is software-rendered.
+    /// Applies the light-mode "Soft Paper" comfort look. Page toning runs on the background
+    /// cache worker against cached raw rasters (so it is part of each cached bitmap, exactly
+    /// like dark mode), while the focus band is a lightweight viewport overlay drawn in
+    /// OnRender. Neither depends on a compositor shader pass, so scrolling stays artifact-free.
     /// </summary>
     public void SetSoftPaper(SoftPaperSettings settings)
     {
-        _softPaper = settings.Clone();
-        UpdateSoftPaperEffect();
+        var normalized = settings.Clone();
+        normalized.Normalize();
+        _softPaper = normalized;
+
+        int newSignature = !_invertColors && normalized.Enabled ? normalized.ComputeSignature() : 0;
+        bool pagesChanged = newSignature != _softPaperSignature;
+        _softPaperSignature = newSignature;
+        if (pagesChanged)
+        {
+            _renderDebounceTimer.Stop();
+            ScheduleVisibleRenders();
+        }
+        InvalidateVisual();
     }
 
-    private void UpdateSoftPaperEffect()
+    /// <summary>
+    /// Returns the cached translucent viewport overlay that dims everything outside a soft
+    /// horizontal reading band centered on the middle of the viewport, or null when the focus
+    /// band is off, dark mode is active, or the strength is zero.
+    /// </summary>
+    private Brush? GetFocusOverlayBrush(double viewHeight, double dpiScale)
     {
-        bool active = _softPaper.Enabled
-                      && !_invertColors
-                      && SoftPaperEffect.CanRenderHere;
-
-        if (!active)
+        double amount = !_invertColors && _softPaper.Enabled ? _softPaper.EffectiveFocus : 0.0;
+        if (amount <= 0.0 || viewHeight <= 0.0)
         {
-            if (Effect is SoftPaperEffect)
-                Effect = null;
-            return;
+            _focusOverlayBrush = null;
+            _focusOverlayAmount = -1.0;
+            return null;
         }
 
-        _softPaperEffect ??= new SoftPaperEffect();
-        _softPaperEffect.ApplySettings(_softPaper);
-        _softPaperEffect.FocusY = 0.5;
-        if (!ReferenceEquals(Effect, _softPaperEffect))
-            Effect = _softPaperEffect;
+        int pixelHeight = Math.Max(1, (int)Math.Ceiling(viewHeight * dpiScale));
+        if (_focusOverlayBrush is not null
+            && _focusOverlayAmount == amount
+            && _focusOverlayDpi == dpiScale
+            && _focusOverlayViewHeight == viewHeight
+            && _focusOverlayPixelHeight == pixelHeight)
+        {
+            return _focusOverlayBrush;
+        }
+
+        _focusOverlayBrush = BuildFocusOverlayBrush(amount, pixelHeight, viewHeight, dpiScale);
+        _focusOverlayAmount = amount;
+        _focusOverlayDpi = dpiScale;
+        _focusOverlayViewHeight = viewHeight;
+        _focusOverlayPixelHeight = pixelHeight;
+        return _focusOverlayBrush;
+    }
+
+    /// <summary>
+    /// Builds a 16-pixel-wide, device-resolution vertical overlay texture whose alpha ramp is
+    /// ordered-dithered. WPF's normal <see cref="LinearGradientBrush"/> quantizes a low-alpha
+    /// gradient to 8-bit steps, producing visible horizontal banding over light paper; the
+    /// dithered texture breaks those steps into sub-1-level noise that composites smoothly.
+    /// Horizontal tiling keeps the texture tiny while matching physical pixels 1:1.
+    /// </summary>
+    private static Brush? BuildFocusOverlayBrush(double amount, int pixelHeight, double viewHeight, double dpiScale)
+    {
+        // Up to 52% dimming at the top/bottom edges; fades to clear across the middle 20% band.
+        double maxAlpha = amount * 0.52;
+        if (maxAlpha * 255.0 < 0.5) return null;
+
+        const int width = FocusDitherSize;
+        var pixels = new byte[width * pixelHeight * 4];
+
+        for (int y = 0; y < pixelHeight; y++)
+        {
+            double ny = (y + 0.5) / pixelHeight;
+            double factor;
+            if (ny < 0.08) factor = 1.0;
+            else if (ny < 0.40) factor = 1.0 - (ny - 0.08) / 0.32;
+            else if (ny < 0.60) factor = 0.0;
+            else if (ny < 0.92) factor = (ny - 0.60) / 0.32;
+            else factor = 1.0;
+
+            double alphaF = maxAlpha * factor * 255.0;
+            int alpha = (int)(alphaF + 0.5);
+            if (alpha > 255) alpha = 255;
+
+            // Composite the continuous overlay over pure white to get the ideal output level
+            // for each channel. Ordered dithering then picks floor/ceil of that output level,
+            // and the premultiplied source bytes are solved back from the quantized target.
+            // Dithering alpha alone cannot fix banding because the final 8-bit blend rounds
+            // adjacent alpha values to the same displayed pixel value.
+            double targetB = 255.0 - alphaF * (255.0 - 10.0) / 255.0;
+            double targetG = 255.0 - alphaF * (255.0 - 11.0) / 255.0;
+            double targetR = 255.0 - alphaF * (255.0 - 12.0) / 255.0;
+            int minSrc = alpha - 255;
+
+            int rowOffset = y * width * 4;
+            int bayerRow = (y & 15) * 16;
+            for (int x = 0; x < width; x++)
+            {
+                double threshold = (FocusBayer16[bayerRow + x] + 0.5) / 256.0;
+                int qB = (int)Math.Floor(targetB + threshold);
+                int qG = (int)Math.Floor(targetG + threshold);
+                int qR = (int)Math.Floor(targetR + threshold);
+
+                int srcB = Math.Clamp(qB + minSrc, 0, alpha);
+                int srcG = Math.Clamp(qG + minSrc, 0, alpha);
+                int srcR = Math.Clamp(qR + minSrc, 0, alpha);
+
+                int i = rowOffset + x * 4;
+                pixels[i] = (byte)srcB;
+                pixels[i + 1] = (byte)srcG;
+                pixels[i + 2] = (byte)srcR;
+                pixels[i + 3] = (byte)alpha;
+            }
+        }
+
+        var bitmap = BitmapSource.Create(
+            width,
+            pixelHeight,
+            96,
+            96,
+            PixelFormats.Pbgra32,
+            palette: null,
+            pixels,
+            width * 4);
+        bitmap.Freeze();
+
+        var brush = new ImageBrush(bitmap)
+        {
+            Stretch = Stretch.Fill,
+            TileMode = TileMode.Tile,
+            ViewportUnits = BrushMappingMode.Absolute,
+            Viewport = new Rect(0, 0, width / dpiScale, viewHeight),
+            AlignmentX = AlignmentX.Left,
+            AlignmentY = AlignmentY.Top
+        };
+        brush.Freeze();
+        return brush;
+    }
+
+    private static byte[] BuildBayer16()
+    {
+        var matrix = new int[1, 1];
+        int size = 1;
+        while (size < 16)
+        {
+            var next = new int[size * 2, size * 2];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    int v = matrix[x, y] * 4;
+                    next[x, y] = v;
+                    next[x + size, y] = v + 2;
+                    next[x, y + size] = v + 3;
+                    next[x + size, y + size] = v + 1;
+                }
+            }
+            matrix = next;
+            size *= 2;
+        }
+
+        var flat = new byte[16 * 16];
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++)
+                flat[y * 16 + x] = (byte)matrix[x, y];
+        return flat;
     }
 
     public void SetDarkFilter(DarkFilterSettings settings, bool immediate = false)
@@ -602,7 +744,7 @@ public sealed class PdfCanvasControl : FrameworkElement
         int newSignature = _darkFilter.ComputeSignature();
         if (newSignature == previousSignature) return;
 
-        UpdateFilterSignature();
+        UpdateStyleSignatures();
         if (!_invertColors) return;
 
         // Dark-filter changes do not need the zoom raster debounce: the raw page rasters are
@@ -1053,6 +1195,7 @@ public sealed class PdfCanvasControl : FrameworkElement
             else
             {
                 InvalidateVisual();
+                NotifyTextSelected();
             }
             e.Handled = true;
         }
@@ -1080,12 +1223,15 @@ public sealed class PdfCanvasControl : FrameworkElement
             _selActive = chars.Count - 1;
             _selectionDragged = true;
             InvalidateVisual();
+            NotifyTextSelected();
         });
     }
 
-    public bool CopySelectionToClipboard()
+    public bool TryGetSelectedText(out string text, out int pageIndex)
     {
-        if (!HasSelection || _engine is null || !_engine.IsOpen) return false;
+        text = string.Empty;
+        pageIndex = _selPage;
+        if (!HasSelection || _engine is null || !_engine.IsOpen || _selPage < 0) return false;
         if (!_engine.TryGetCachedPageCharacters(_selPage, out var chars) || chars.Count == 0) return false;
 
         int start = Math.Clamp(Math.Min(_selAnchor, _selActive), 0, chars.Count - 1);
@@ -1161,9 +1307,19 @@ public sealed class PdfCanvasControl : FrameworkElement
         TrimTrailingWhitespace();
         while (sb.Length > 0 && sb[^1] == '\n') sb.Length--;
 
-        string text = sb.ToString();
-        if (string.IsNullOrEmpty(text)) return false;
+        text = sb.ToString();
+        return text.Length > 0;
+    }
 
+    private void NotifyTextSelected()
+    {
+        if (!TryGetSelectedText(out string text, out int pageIndex)) return;
+        TextSelected?.Invoke(text, pageIndex);
+    }
+
+    public bool CopySelectionToClipboard()
+    {
+        if (!TryGetSelectedText(out string text, out _)) return false;
         try
         {
             Clipboard.SetText(text);
@@ -1522,9 +1678,10 @@ public sealed class PdfCanvasControl : FrameworkElement
             }
 
             int filterSig = _filterSignature;
-            var exactKey = new PageCacheKey(p, targetScaleBucket, _rotationDegrees, _invertColors, filterSig, RenderTier.Page);
+            int softPaperSig = _softPaperSignature;
+            var exactKey = new PageCacheKey(p, targetScaleBucket, _rotationDegrees, _invertColors, filterSig, softPaperSig, RenderTier.Page);
             BitmapSource? bmp = _cache.TryGetExact(exactKey)
-                ?? _cache.TryGetBestFallback(p, _rotationDegrees, _invertColors, filterSig, targetScaleBucket);
+                ?? _cache.TryGetBestFallback(p, _rotationDegrees, _invertColors, filterSig, softPaperSig, targetScaleBucket);
 
             if (bmp is not null)
             {
@@ -1552,6 +1709,11 @@ public sealed class PdfCanvasControl : FrameworkElement
             {
                 dc.DrawRectangle(null, _activePageOutlinePen, pageRect);
             }
+        }
+
+        if (GetFocusOverlayBrush(viewH, dpi) is { } focusOverlay)
+        {
+            dc.DrawRectangle(focusOverlay, null, new Rect(0, 0, viewW, viewH));
         }
 
         if (_isMiddleAutoScrolling)
@@ -1833,7 +1995,8 @@ public sealed class PdfCanvasControl : FrameworkElement
             _invertColors,
             _darkFilter,
             _scrollDirection,
-            _filterSignature);
+            _filterSignature,
+            _softPaper);
         PrefetchVisiblePageMetadata();
     }
 
@@ -1857,9 +2020,10 @@ public sealed class PdfCanvasControl : FrameworkElement
         RenderOptions.SetBitmapScalingMode(this, mode);
     }
 
-    private void UpdateFilterSignature()
+    private void UpdateStyleSignatures()
     {
         _filterSignature = _invertColors ? _darkFilter.ComputeSignature() : 0;
+        _softPaperSignature = !_invertColors && _softPaper.Enabled ? _softPaper.ComputeSignature() : 0;
     }
 
     private void StartScrollAnimation()

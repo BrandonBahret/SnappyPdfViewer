@@ -73,17 +73,24 @@ public sealed class DarkFilterSettings
 }
 
 /// <summary>
-/// User-tunable parameters for the "Soft Paper" light-mode eye-comfort shader.
-/// Light mode only: dark reading mode already transforms page pixels on the CPU.
+/// User-tunable parameters for the "Soft Paper" light-mode eye-comfort filter.
+/// Light mode only: page rasters are tone-mapped on the background cache worker, just like
+/// dark reading mode, so scrolling never depends on a compositor shader pass.
 /// </summary>
 public sealed class SoftPaperSettings
 {
+    public const double DefaultFocus = 0.7;
+
     public bool Enabled { get; set; }
     public double Strength { get; set; } = 1.0;          // 0..1 master blend
     public double Warmth { get; set; } = 0.55;           // 0 = neutral stock, 1 = warm amber
     public int PaperLevelPercent { get; set; } = 91;     // 86..96 peak paper luminance (anti-glare)
     public double Grain { get; set; } = 0.35;            // 0..1 paper grain amplitude
-    public double Focus { get; set; } = 0.0;             // 0..1 reading spotlight band
+    public bool FocusEnabled { get; set; }               // reading-band dimming toggle
+    public double Focus { get; set; } = 0.0;             // 0..1 reading band dim strength (when enabled)
+
+    /// <summary>Dimming strength that should actually be painted (0 when the band is toggled off).</summary>
+    public double EffectiveFocus => FocusEnabled ? Math.Clamp(Focus, 0.0, 1.0) : 0.0;
 
     public SoftPaperSettings Clone() => new()
     {
@@ -92,8 +99,38 @@ public sealed class SoftPaperSettings
         Warmth = Warmth,
         PaperLevelPercent = PaperLevelPercent,
         Grain = Grain,
+        FocusEnabled = FocusEnabled,
         Focus = Focus
     };
+
+    public void Normalize()
+    {
+        Strength = Math.Clamp(Strength, 0.0, 1.0);
+        Warmth = Math.Clamp(Warmth, 0.0, 1.0);
+        PaperLevelPercent = Math.Clamp(PaperLevelPercent, 86, 96);
+        Grain = Math.Clamp(Grain, 0.0, 1.0);
+        Focus = Math.Clamp(Focus, 0.0, 1.0);
+        if (!FocusEnabled) Focus = 0.0;
+    }
+
+    /// <summary>
+    /// Quantized page-filter signature used in PageCacheKey so slider ticks isolate cached
+    /// rasters cleanly. The focus band is a viewport overlay and intentionally excluded.
+    /// </summary>
+    public int ComputeSignature()
+    {
+        if (!Enabled) return 0;
+        int strength = (int)Math.Round(Math.Clamp(Strength, 0.0, 1.0) * 100.0);
+        int warmth = (int)Math.Round(Math.Clamp(Warmth, 0.0, 1.0) * 100.0);
+        int level = Math.Clamp(PaperLevelPercent, 86, 96);
+        int grain = (int)Math.Round(Math.Clamp(Grain, 0.0, 1.0) * 100.0);
+        int hash = 17;
+        hash = hash * 31 + strength;
+        hash = hash * 31 + warmth;
+        hash = hash * 31 + level;
+        hash = hash * 31 + grain;
+        return hash == 0 ? 1 : hash;
+    }
 }
 
 /// <summary>
@@ -116,6 +153,7 @@ public readonly record struct PageCacheKey(
     int RotationDegrees,
     bool InvertColors,
     int FilterSignature,
+    int SoftPaperSignature,
     RenderTier Tier);
 
 public sealed class CachedPageBitmap
@@ -245,6 +283,7 @@ public sealed class ViewerState
     public int ChatSettingsVersion { get; set; } // 0 = legacy state saved before chat tuning existed; migrated on load
     public bool ChatPanelVisible { get; set; }
     public double ChatPanelWidth { get; set; } = 420;
+    public double ChatFontScale { get; set; } = 1.0; // 0.75 .. 2.0 multiplier on chat typography
     public bool SemanticSearch { get; set; }
     public bool DarkReadingMode { get; set; }
     public DarkFilterSettings DarkFilter { get; set; } = DarkFilterSettings.PresetGraphite();

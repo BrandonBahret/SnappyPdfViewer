@@ -281,6 +281,25 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
         }
     }
 
+    /// <summary>
+    /// Applies the Soft Paper light-mode transform to an already rasterized raw page.
+    /// Filtered bitmaps are cached by SoftPaperSignature so slider ticks reuse the raw raster.
+    /// </summary>
+    internal (BitmapSource Bitmap, long EstimatedBytes)? FilterRawPageSoftPaper(RawPageRaster raw, SoftPaperSettings softPaper)
+    {
+        byte[] filtered = RentBuffer(raw.ByteLength);
+        try
+        {
+            SoftPaperProcessor.Apply(raw.Pixels, filtered, raw.Width, raw.Height, raw.Stride, softPaper);
+            var bitmap = CreateBitmap(filtered, raw.Width, raw.Height, raw.Stride);
+            return (bitmap, (long)raw.ByteLength);
+        }
+        finally
+        {
+            ReturnBuffer(filtered);
+        }
+    }
+
     internal void ReleaseRawBuffer(byte[] buffer) => ReturnBuffer(buffer);
 
     private static BitmapSource CreateBitmap(byte[] pixels, int width, int height, int stride)

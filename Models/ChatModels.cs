@@ -38,6 +38,9 @@ public sealed class ChatContextChunk
     public string? ToolQuery { get; init; }
     public int ToolRound { get; init; }
 
+    /// <summary>True when this context came from text the user selected in the document.</summary>
+    public bool IsUserSelection { get; init; }
+
     public bool WasFilteredOut => DecisionApproved == false;
     public bool WasTruncated => IncludedInPrompt && SentText.Length < Text.Length;
     public bool WasOverBudget => DecisionApproved != false && !IncludedInPrompt;
@@ -69,6 +72,7 @@ public sealed class ChatContextChunk
     {
         get
         {
+            if (IsUserSelection) return "Attached directly from the user's document selection";
             string dense = DenseRank is int denseRank
                 ? FormattableString.Invariant($"Dense {DenseSimilarity:0.000} (#{denseRank})")
                 : FormattableString.Invariant($"Dense {DenseSimilarity:0.000}");
@@ -83,6 +87,7 @@ public sealed class ChatContextChunk
     {
         get
         {
+            if (IsUserSelection) return "Decision model: not applied to selected text";
             if (DecisionRelevance is not double relevance || DecisionApproved is not bool approved)
                 return "Decision model: not scored";
             double threshold = DecisionThreshold ?? 0;
@@ -146,6 +151,7 @@ public sealed class ChatResponseInspection
     public int RetrievedCount { get; init; }
     public int RequestedPassages { get; init; }
     public int SentCount { get; init; }
+    public int SelectedContextCount { get; init; }
     public int ContextUsedChars { get; init; }
     public int ContextBudgetChars { get; init; }
     public int HistoryMessageCount { get; init; }
@@ -218,13 +224,24 @@ public sealed class ChatResponseInspection
     }
 
     public string BudgetSummary => FormattableString.Invariant(
-        $"{SentCount} of {RetrievedCount} retrieved chunks sent · {ContextUsedChars:N0} of {ContextBudgetChars:N0} context chars used · {HistoryMessageCount} history message{(HistoryMessageCount == 1 ? string.Empty : "s")} included");
+        $"{SentCount} of {RetrievedCount} retrieved chunks sent · {ContextUsedChars:N0} of {ContextBudgetChars:N0} context chars used · {HistoryMessageCount} history message{(HistoryMessageCount == 1 ? string.Empty : "s")} included")
+        + (SelectedContextCount > 0
+            ? $" · {SelectedContextCount} selected text attachment{(SelectedContextCount == 1 ? string.Empty : "s")} included"
+            : string.Empty);
 
     public string PromptToggleLabel => $"Full prompt sent to the model ({PromptMessages.Count} messages)";
 }
 
 /// <summary>A clickable source chip shown under an assistant answer.</summary>
 public sealed record ChatSourceItem(int PageIndex, string Label, string? ToolTip = null);
+
+/// <summary>Text the user selected in the open document to attach to their next chat question.</summary>
+public sealed record ChatSelectedContext(string Text, int? PageIndex, bool IsMarkdown = false)
+{
+    public string LocationLabel => IsMarkdown || PageIndex is null
+        ? "Selected text"
+        : $"Selected text · p. {PageIndex.Value + 1}";
+}
 
 /// <summary>Bindable chat bubble used by the document chat transcript.</summary>
 public sealed class ChatMessageItem : INotifyPropertyChanged
@@ -282,6 +299,47 @@ public sealed class ChatMessageItem : INotifyPropertyChanged
     public bool HasSources => Sources.Count > 0;
 
     public void NotifySourcesChanged() => OnPropertyChanged(nameof(HasSources));
+
+    private string _contextText = string.Empty;
+    private string _contextLabel = string.Empty;
+
+    /// <summary>Selected document text attached to this user message, if any.</summary>
+    public string ContextText
+    {
+        get => _contextText;
+        set
+        {
+            value ??= string.Empty;
+            if (string.Equals(_contextText, value, StringComparison.Ordinal)) return;
+            _contextText = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasContext));
+            OnPropertyChanged(nameof(ContextPreview));
+        }
+    }
+
+    public string ContextLabel
+    {
+        get => _contextLabel;
+        set
+        {
+            value ??= string.Empty;
+            if (string.Equals(_contextLabel, value, StringComparison.Ordinal)) return;
+            _contextLabel = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public bool HasContext => _contextText.Length > 0;
+
+    public string ContextPreview
+    {
+        get
+        {
+            string collapsed = string.Join(' ', _contextText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            return collapsed.Length <= 180 ? collapsed : collapsed[..180].TrimEnd() + "…";
+        }
+    }
 
     private ChatResponseInspection? _inspection;
     private bool _isInspectionExpanded;
