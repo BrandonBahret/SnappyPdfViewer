@@ -73,6 +73,30 @@ public sealed class DarkFilterSettings
 }
 
 /// <summary>
+/// User-tunable parameters for the "Soft Paper" light-mode eye-comfort shader.
+/// Light mode only: dark reading mode already transforms page pixels on the CPU.
+/// </summary>
+public sealed class SoftPaperSettings
+{
+    public bool Enabled { get; set; }
+    public double Strength { get; set; } = 1.0;          // 0..1 master blend
+    public double Warmth { get; set; } = 0.55;           // 0 = neutral stock, 1 = warm amber
+    public int PaperLevelPercent { get; set; } = 91;     // 86..96 peak paper luminance (anti-glare)
+    public double Grain { get; set; } = 0.35;            // 0..1 paper grain amplitude
+    public double Focus { get; set; } = 0.0;             // 0..1 reading spotlight band
+
+    public SoftPaperSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        Strength = Strength,
+        Warmth = Warmth,
+        PaperLevelPercent = PaperLevelPercent,
+        Grain = Grain,
+        Focus = Focus
+    };
+}
+
+/// <summary>
 /// Persisted styling preferences for Markdown documents (theme selection + layout overrides).
 /// </summary>
 public sealed class MarkdownSettings
@@ -224,6 +248,7 @@ public sealed class ViewerState
     public bool SemanticSearch { get; set; }
     public bool DarkReadingMode { get; set; }
     public DarkFilterSettings DarkFilter { get; set; } = DarkFilterSettings.PresetGraphite();
+    public SoftPaperSettings SoftPaper { get; set; } = new();
     public ReaderSettings Reader { get; set; } = new();
     public MarkdownSettings Markdown { get; set; } = new();
     public bool SidebarVisible { get; set; }

@@ -15,6 +15,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
+using SnappyPdfViewer.Effects;
 using SnappyPdfViewer.Models;
 using SnappyPdfViewer.Services;
 
@@ -41,6 +42,7 @@ public partial class MainWindow : Window
     private bool _suppressThumbSelection;
     private bool _suppressOutlineSelection;
     private bool _suppressFilterEvents;
+    private bool _suppressSoftPaperEvents;
     private bool _suppressReaderSettingsEvents;
     private bool _suppressMdSettingsEvents;
     private bool _suppressChatSettingsEvents;
@@ -49,10 +51,10 @@ public partial class MainWindow : Window
     private bool _suppressChatScopeEvents;
     private bool _suppressOutlineStateSave;
 
-    // Dark-filter drags update the page preview live, but persist state and refresh the
+    // Filter drags update the preview live, but persist state and refresh the
     // thumbnail strip only after the drag settles so disk I/O and thumbnail jobs never
-    // compete with the live page updates.
-    private readonly DispatcherTimer _darkFilterSaveTimer;
+    // compete with the live updates.
+    private readonly DispatcherTimer _filterSaveTimer;
     private readonly DispatcherTimer _thumbnailRefreshTimer;
     private bool _presetBlackActive;
     private bool _presetGraphiteActive;
@@ -134,13 +136,13 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
-        _darkFilterSaveTimer = new DispatcherTimer(DispatcherPriority.Background)
+        _filterSaveTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromMilliseconds(250)
         };
-        _darkFilterSaveTimer.Tick += (_, _) =>
+        _filterSaveTimer.Tick += (_, _) =>
         {
-            _darkFilterSaveTimer.Stop();
+            _filterSaveTimer.Stop();
             _recentFiles.Save();
         };
         _thumbnailRefreshTimer = new DispatcherTimer(DispatcherPriority.Background)
@@ -172,7 +174,12 @@ public partial class MainWindow : Window
             (SetChatPassagesReset, SetChatPassagesSlider),
             (SetChatContextReset, SetChatContextSlider),
             (SetChatHistoryReset, SetChatHistorySlider),
-            (SetChatDecisionThresholdReset, SetChatDecisionThresholdSlider)
+            (SetChatDecisionThresholdReset, SetChatDecisionThresholdSlider),
+            (SetSoftPaperStrengthReset, SetSoftPaperStrengthSlider),
+            (SetSoftPaperWarmthReset, SetSoftPaperWarmthSlider),
+            (SetSoftPaperLevelReset, SetSoftPaperLevelSlider),
+            (SetSoftPaperGrainReset, SetSoftPaperGrainSlider),
+            (SetSoftPaperFocusReset, SetSoftPaperFocusSlider)
         };
         SizeChanged += (_, _) =>
         {
@@ -260,6 +267,11 @@ public partial class MainWindow : Window
         SyncFilterControls(savedFilter);
         PdfCanvas.SetDarkFilter(savedFilter, immediate: true);
         PdfCanvas.SetInvertColors(darkMode);
+
+        var savedSoftPaper = _recentFiles.State.SoftPaper ??= new SoftPaperSettings();
+        SyncSoftPaperControls(savedSoftPaper);
+        PdfCanvas.SetSoftPaper(savedSoftPaper);
+        SyncQuickSettingsForMode();
 
         PdfCanvas.SetSmoothScrolling(_recentFiles.State.SmoothScrolling);
         PdfCanvas.SetShowPageShadow(_recentFiles.State.ShowPageShadow);
@@ -1111,20 +1123,17 @@ public partial class MainWindow : Window
     private void ApplyDarkFilter(DarkFilterSettings filter, bool immediate)
     {
         _recentFiles.State.DarkFilter = filter.Clone();
-        // Update the canvas filter before enabling dark mode so a first slider touch from light
-        // mode starts with the new filter instead of briefly rendering the old one.
         PdfCanvas.SetDarkFilter(filter, immediate);
-        EnsureDarkModeForFilter();
 
         if (immediate)
         {
-            _darkFilterSaveTimer.Stop();
+            _filterSaveTimer.Stop();
             _recentFiles.Save();
         }
         else
         {
-            _darkFilterSaveTimer.Stop();
-            _darkFilterSaveTimer.Start();
+            _filterSaveTimer.Stop();
+            _filterSaveTimer.Start();
         }
 
         if (PdfCanvas.InvertColors)
@@ -1147,6 +1156,8 @@ public partial class MainWindow : Window
     {
         DarkSettingsPopup.IsOpen = DarkSettingsToggle.IsChecked == true;
     }
+
+    private void DarkSettingsPopup_Opened(object? sender, EventArgs e) => SyncQuickSettingsForMode();
 
     private void DarkSettingsPopup_Closed(object? sender, EventArgs e)
     {
@@ -1179,25 +1190,117 @@ public partial class MainWindow : Window
     private void PresetSepia_Click(object sender, RoutedEventArgs e) =>
         ApplyPreset(DarkFilterSettings.PresetSepia());
 
-    /// <summary>
-    /// Turns PDF dark mode on when the user changes a dark-filter control, keeping the
-    /// toolbar moon toggle in sync so the UI reflects the active state.
-    /// </summary>
-    private void EnsureDarkModeForFilter()
-    {
-        if (!PdfCanvas.InvertColors)
-        {
-            PdfCanvas.SetInvertColors(true);
-            _recentFiles.State.DarkReadingMode = true;
-        }
-        if (!_isMarkdownOpen && DarkReadingToggle.IsChecked != true)
-            DarkReadingToggle.IsChecked = true;
-    }
-
     private void ApplyPreset(DarkFilterSettings preset)
     {
         SyncFilterControls(preset);
         ApplyDarkFilter(preset, immediate: true);
+    }
+
+    /// <summary>
+    /// Quick settings adapt to the active reading mode: dark mode exposes the dark-filter
+    /// sliders, while light mode exposes the Soft Paper sliders and its on/off toggle.
+    /// </summary>
+    private void SyncQuickSettingsForMode()
+    {
+        if (QuickDarkModePanel is null || QuickSoftPaperPanel is null) return;
+
+        bool darkMode = PdfCanvas.InvertColors;
+        QuickDarkModePanel.Visibility = darkMode ? Visibility.Visible : Visibility.Collapsed;
+        QuickSoftPaperPanel.Visibility = darkMode ? Visibility.Collapsed : Visibility.Visible;
+
+        if (darkMode)
+        {
+            SyncFilterControls(_recentFiles.State.DarkFilter ?? DarkFilterSettings.PresetGraphite());
+        }
+        else
+        {
+            SyncQuickSoftPaperControls(_recentFiles.State.SoftPaper ??= new SoftPaperSettings());
+        }
+    }
+
+    private void SyncQuickSoftPaperControls(SoftPaperSettings settings)
+    {
+        _suppressFilterEvents = true;
+        QuickSoftPaperEnabledCheck.IsChecked = settings.Enabled;
+        QuickSoftPaperLevelSlider.Value = Math.Clamp(settings.PaperLevelPercent, 86, 96);
+        QuickSoftPaperGrainSlider.Value = Math.Round(Math.Clamp(settings.Grain, 0.0, 1.0) * 100.0);
+        QuickSoftPaperWarmthSlider.Value = Math.Round(Math.Clamp(settings.Warmth, 0.0, 1.0) * 100.0);
+        _suppressFilterEvents = false;
+
+        UpdateQuickSoftPaperValueLabels(settings);
+        UpdateQuickSoftPaperAvailability();
+    }
+
+    private void UpdateQuickSoftPaperValueLabels(SoftPaperSettings settings)
+    {
+        SetTextIfChanged(QuickSoftPaperLevelValue, $"{Math.Clamp(settings.PaperLevelPercent, 86, 96)}%");
+        SetTextIfChanged(QuickSoftPaperGrainValue, $"{(int)Math.Round(Math.Clamp(settings.Grain, 0.0, 1.0) * 100)}%");
+        SetTextIfChanged(QuickSoftPaperWarmthValue, $"{(int)Math.Round(Math.Clamp(settings.Warmth, 0.0, 1.0) * 100)}%");
+    }
+
+    private void UpdateQuickSoftPaperAvailability()
+    {
+        bool available = SoftPaperEffect.CanRenderHere;
+        QuickSoftPaperEnabledCheck.IsEnabled = available;
+        QuickSoftPaperLevelSlider.IsEnabled = available;
+        QuickSoftPaperGrainSlider.IsEnabled = available;
+        QuickSoftPaperWarmthSlider.IsEnabled = available;
+        QuickSoftPaperUnavailableNote.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private SoftPaperSettings ReadQuickSoftPaperFromControls()
+    {
+        var stored = _recentFiles.State.SoftPaper ?? new SoftPaperSettings();
+        return new SoftPaperSettings
+        {
+            Enabled = QuickSoftPaperEnabledCheck.IsChecked == true,
+            Strength = stored.Strength,
+            Warmth = Math.Round(QuickSoftPaperWarmthSlider.Value / 100.0, 2),
+            PaperLevelPercent = (int)Math.Round(QuickSoftPaperLevelSlider.Value),
+            Grain = Math.Round(QuickSoftPaperGrainSlider.Value / 100.0, 2),
+            Focus = stored.Focus
+        };
+    }
+
+    private void ApplyQuickSoftPaper(SoftPaperSettings settings, bool immediate)
+    {
+        _recentFiles.State.SoftPaper = settings.Clone();
+        PdfCanvas.SetSoftPaper(settings);
+        // Keep the full Settings page and the quick toggle/labels in sync (e.g. after a
+        // slider drag auto-enables the filter).
+        SyncQuickSoftPaperControls(settings);
+        SyncSoftPaperControls(settings);
+
+        if (immediate)
+        {
+            _filterSaveTimer.Stop();
+            _recentFiles.Save();
+        }
+        else
+        {
+            _filterSaveTimer.Stop();
+            _filterSaveTimer.Start();
+        }
+    }
+
+    private void QuickSoftPaperSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressFilterEvents || !IsLoaded || PdfCanvas.InvertColors) return;
+        var settings = ReadQuickSoftPaperFromControls();
+        settings.Enabled = true; // touching a light-mode quick slider turns Soft Paper on
+        UpdateQuickSoftPaperValueLabels(settings);
+        ApplyQuickSoftPaper(settings, immediate: false);
+    }
+
+    private void QuickSoftPaperEnabledCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressFilterEvents || !IsLoaded) return;
+        if (!SoftPaperEffect.CanRenderHere)
+        {
+            SyncQuickSoftPaperControls(_recentFiles.State.SoftPaper ?? new SoftPaperSettings());
+            return;
+        }
+        ApplyQuickSoftPaper(ReadQuickSoftPaperFromControls(), immediate: true);
     }
 
     private void OpenFullSettings_Click(object sender, RoutedEventArgs e) => OpenSettingsPage();
@@ -1206,6 +1309,7 @@ public partial class MainWindow : Window
     {
         DarkSettingsPopup.IsOpen = false;
         SyncReaderSettingsPage(_recentFiles.State.Reader ?? new ReaderSettings());
+        SyncSoftPaperControls(_recentFiles.State.SoftPaper ??= new SoftPaperSettings());
         SyncMarkdownStyleControls();
         SyncPerformanceOverlayControls();
         SyncAiProviderSettingsPage();
@@ -1286,6 +1390,88 @@ public partial class MainWindow : Window
         SetReadingMdThemeSummary.Text =
             $"{_mdActiveThemeName} · {Math.Round(md.FontSize)} px · {Math.Round(md.MaxContentWidth)} px column";
     }
+
+    private void SyncSoftPaperControls(SoftPaperSettings settings)
+    {
+        _suppressSoftPaperEvents = true;
+        SetSoftPaperEnabledCheck.IsChecked = settings.Enabled;
+        SetSoftPaperStrengthSlider.Value = Math.Clamp(settings.Strength, 0.0, 1.0) * 100.0;
+        SetSoftPaperWarmthSlider.Value = Math.Clamp(settings.Warmth, 0.0, 1.0) * 100.0;
+        SetSoftPaperLevelSlider.Value = Math.Clamp(settings.PaperLevelPercent, 86, 96);
+        SetSoftPaperGrainSlider.Value = Math.Clamp(settings.Grain, 0.0, 1.0) * 100.0;
+        SetSoftPaperFocusSlider.Value = Math.Clamp(settings.Focus, 0.0, 1.0) * 100.0;
+        _suppressSoftPaperEvents = false;
+
+        UpdateSoftPaperLabels(settings);
+        UpdateSoftPaperAvailability();
+        UpdateSliderResetButtons();
+        UpdateSectionResetStates();
+    }
+
+    private void UpdateSoftPaperLabels(SoftPaperSettings s)
+    {
+        SetSoftPaperStrengthVal.Text = $"{Math.Round(Math.Clamp(s.Strength, 0.0, 1.0) * 100)}%";
+        SetSoftPaperWarmthVal.Text = $"{Math.Round(Math.Clamp(s.Warmth, 0.0, 1.0) * 100)}%";
+        SetSoftPaperLevelVal.Text = $"{Math.Clamp(s.PaperLevelPercent, 86, 96)}%";
+        SetSoftPaperGrainVal.Text = $"{Math.Round(Math.Clamp(s.Grain, 0.0, 1.0) * 100)}%";
+        SetSoftPaperFocusVal.Text = $"{Math.Round(Math.Clamp(s.Focus, 0.0, 1.0) * 100)}%";
+        SetSoftPaperOptionsPanel.IsEnabled = s.Enabled;
+        SetSoftPaperOptionsPanel.Opacity = s.Enabled ? 1.0 : 0.45;
+    }
+
+    private void UpdateSoftPaperAvailability()
+    {
+        bool available = SoftPaperEffect.CanRenderHere;
+        SetSoftPaperEnabledCheck.IsEnabled = available;
+        SetSoftPaperUnavailableNote.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
+        if (!available)
+        {
+            SetSoftPaperOptionsPanel.IsEnabled = false;
+            SetSoftPaperOptionsPanel.Opacity = 0.45;
+        }
+    }
+
+    private SoftPaperSettings ReadSoftPaperFromControls() => new()
+    {
+        Enabled = SetSoftPaperEnabledCheck.IsChecked == true,
+        Strength = Math.Round(SetSoftPaperStrengthSlider.Value / 100.0, 2),
+        Warmth = Math.Round(SetSoftPaperWarmthSlider.Value / 100.0, 2),
+        PaperLevelPercent = (int)Math.Round(SetSoftPaperLevelSlider.Value),
+        Grain = Math.Round(SetSoftPaperGrainSlider.Value / 100.0, 2),
+        Focus = Math.Round(SetSoftPaperFocusSlider.Value / 100.0, 2)
+    };
+
+    private void CommitSoftPaperSettings(bool save)
+    {
+        var settings = ReadSoftPaperFromControls();
+        _recentFiles.State.SoftPaper = settings.Clone();
+        if (save) _recentFiles.Save();
+        PdfCanvas.SetSoftPaper(settings);
+        UpdateSoftPaperLabels(settings);
+        UpdateSoftPaperAvailability();
+        UpdateSliderResetButtons();
+        UpdateSectionResetStates();
+    }
+
+    private void SoftPaperSettingsChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressSoftPaperEvents || !IsLoaded) return;
+        CommitSoftPaperSettings(save: true);
+    }
+
+    private void SoftPaperCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSoftPaperEvents || !IsLoaded) return;
+        CommitSoftPaperSettings(save: true);
+    }
+
+    private static bool IsSoftPaperDefault(SoftPaperSettings s) =>
+        !s.Enabled
+        && Math.Abs(s.Strength - 1.0) < 1e-6
+        && Math.Abs(s.Warmth - 0.55) < 1e-6
+        && s.PaperLevelPercent == 91
+        && Math.Abs(s.Grain - 0.35) < 1e-6
+        && Math.Abs(s.Focus - 0.0) < 1e-6;
 
     private void SyncReaderSettingsPage(ReaderSettings r)
     {
@@ -1446,6 +1632,8 @@ public partial class MainWindow : Window
 
         var defaults = new ReaderSettings();
         _recentFiles.State.Reader = defaults.Clone();
+        var softPaperDefaults = new SoftPaperSettings();
+        _recentFiles.State.SoftPaper = softPaperDefaults;
         _recentFiles.State.ShowPerformanceOverlay = false;
 
         var md = _recentFiles.State.Markdown ??= new MarkdownSettings();
@@ -1474,6 +1662,8 @@ public partial class MainWindow : Window
 
         SyncReaderSettingsPage(defaults);
         CommitReaderSettings();
+        SyncSoftPaperControls(softPaperDefaults);
+        PdfCanvas.SetSoftPaper(softPaperDefaults);
         SyncPerformanceOverlayControls();
         ApplyPerformanceOverlay(false);
         SyncMarkdownStyleControls();
@@ -1509,6 +1699,16 @@ public partial class MainWindow : Window
             _recentFiles.Save();
             SyncMarkdownStyleControls();
             RenderCurrentMarkdown();
+            return;
+        }
+
+        if (section == "SoftPaper")
+        {
+            var softPaperDefaults = new SoftPaperSettings();
+            _recentFiles.State.SoftPaper = softPaperDefaults;
+            _recentFiles.Save();
+            SyncSoftPaperControls(softPaperDefaults);
+            PdfCanvas.SetSoftPaper(softPaperDefaults);
             return;
         }
 
@@ -1586,7 +1786,15 @@ public partial class MainWindow : Window
                             || ReferenceEquals(slider, SetChatPassagesSlider)
                             || ReferenceEquals(slider, SetChatContextSlider)
                             || ReferenceEquals(slider, SetChatHistorySlider);
-        if (isChatSlider ? _suppressChatSettingsEvents : isMdSlider ? _suppressMdSettingsEvents : _suppressReaderSettingsEvents) return;
+        bool isSoftPaperSlider = ReferenceEquals(slider, SetSoftPaperStrengthSlider)
+                                 || ReferenceEquals(slider, SetSoftPaperWarmthSlider)
+                                 || ReferenceEquals(slider, SetSoftPaperLevelSlider)
+                                 || ReferenceEquals(slider, SetSoftPaperGrainSlider)
+                                 || ReferenceEquals(slider, SetSoftPaperFocusSlider);
+        if (isChatSlider ? _suppressChatSettingsEvents
+            : isMdSlider ? _suppressMdSettingsEvents
+            : isSoftPaperSlider ? _suppressSoftPaperEvents
+            : _suppressReaderSettingsEvents) return;
 
         if (TryParseLeadingNumber(box.Text, out double parsed))
         {
@@ -1612,6 +1820,10 @@ public partial class MainWindow : Window
         {
             var md = _recentFiles.State.Markdown ?? new MarkdownSettings();
             UpdateMarkdownStyleLabels(md.FontSize, md.MaxContentWidth, md.LineHeightMultiplier);
+        }
+        else if (isSoftPaperSlider)
+        {
+            UpdateSoftPaperLabels(ReadSoftPaperFromControls());
         }
         else
         {
@@ -1670,6 +1882,12 @@ public partial class MainWindow : Window
         ResetAutoScrollButton.IsEnabled = !IsReaderSectionDefault(r, "AutoScroll");
         ResetZoomingButton.IsEnabled = !IsReaderSectionDefault(r, "Zooming");
         ResetAdvancedButton.IsEnabled = !IsReaderSectionDefault(r, "Advanced");
+
+        if (ResetSoftPaperButton is not null)
+        {
+            ResetSoftPaperButton.IsEnabled = !IsSoftPaperDefault(
+                _recentFiles.State.SoftPaper ?? new SoftPaperSettings());
+        }
 
         var md = _recentFiles.State.Markdown ?? new MarkdownSettings();
         ResetMdThemeButton.IsEnabled =
@@ -2985,8 +3203,9 @@ public partial class MainWindow : Window
         PdfCanvas.SetInvertColors(invert);
         _recentFiles.State.DarkReadingMode = invert;
         _recentFiles.Save();
+        // Quick settings follow the active mode, so swap between dark-filter and Soft Paper.
+        SyncQuickSettingsForMode();
 
-        // Dark-filter sliders stay enabled so dragging one can turn dark mode back on.
         RefreshThumbnailImages();
     }
 
@@ -4765,7 +4984,7 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        _darkFilterSaveTimer.Stop();
+        _filterSaveTimer.Stop();
         _thumbnailRefreshTimer.Stop();
         SaveCurrentFileProgress();
         _recentFiles.Save();

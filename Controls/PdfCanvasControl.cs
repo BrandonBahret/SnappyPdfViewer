@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using SnappyPdfViewer.Effects;
 using SnappyPdfViewer.Models;
 using SnappyPdfViewer.Services;
 
@@ -65,6 +66,8 @@ public sealed class PdfCanvasControl : FrameworkElement
     private int _rotationDegrees;
     private bool _invertColors;
     private DarkFilterSettings _darkFilter = DarkFilterSettings.PresetCharcoal();
+    private SoftPaperSettings _softPaper = new();
+    private SoftPaperEffect? _softPaperEffect;
     private double _scrollX;
     private double _scrollY;
     private double _targetScrollX;
@@ -146,6 +149,8 @@ public sealed class PdfCanvasControl : FrameworkElement
     public int RotationDegrees => _rotationDegrees;
     public bool InvertColors => _invertColors;
     public DarkFilterSettings DarkFilter => _darkFilter;
+    public SoftPaperSettings SoftPaper => _softPaper;
+    public bool SoftPaperActive => _softPaperEffect is not null && ReferenceEquals(Effect, _softPaperEffect);
     public bool SmoothScrolling => _smoothScrolling;
     public bool VSyncEnabled => _vsyncEnabled;
     public bool ShowPageShadow => _showPageShadow;
@@ -229,6 +234,10 @@ public sealed class PdfCanvasControl : FrameworkElement
         ctx.Items.Add(new Separator());
         ctx.Items.Add(clearItem);
         ContextMenu = ctx;
+
+        // RenderCapability is only guaranteed to reflect the real tier once the visual is
+        // connected to a presentation source, so re-evaluate any pending shader effect on load.
+        Loaded += (_, _) => UpdateSoftPaperEffect();
     }
 
     public void Attach(PdfDocumentEngine engine, PageCacheService cache)
@@ -549,9 +558,41 @@ public sealed class PdfCanvasControl : FrameworkElement
     {
         if (_invertColors == invert) return;
         _invertColors = invert;
+        UpdateSoftPaperEffect();
         UpdateFilterSignature();
         ScheduleVisibleRenders();
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Applies the light-mode "Soft Paper" comfort shader. The effect is a pure GPU display
+    /// pass over the canvas, so it never alters page bitmaps, the render cache, or thumbnails.
+    /// It is bypassed while dark reading mode is active and when WPF is software-rendered.
+    /// </summary>
+    public void SetSoftPaper(SoftPaperSettings settings)
+    {
+        _softPaper = settings.Clone();
+        UpdateSoftPaperEffect();
+    }
+
+    private void UpdateSoftPaperEffect()
+    {
+        bool active = _softPaper.Enabled
+                      && !_invertColors
+                      && SoftPaperEffect.CanRenderHere;
+
+        if (!active)
+        {
+            if (Effect is SoftPaperEffect)
+                Effect = null;
+            return;
+        }
+
+        _softPaperEffect ??= new SoftPaperEffect();
+        _softPaperEffect.ApplySettings(_softPaper);
+        _softPaperEffect.FocusY = 0.5;
+        if (!ReferenceEquals(Effect, _softPaperEffect))
+            Effect = _softPaperEffect;
     }
 
     public void SetDarkFilter(DarkFilterSettings settings, bool immediate = false)

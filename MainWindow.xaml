@@ -289,6 +289,7 @@
                                VerticalOffset="-22"
                                StaysOpen="False"
                                AllowsTransparency="True"
+                               Opened="DarkSettingsPopup_Opened"
                                Closed="DarkSettingsPopup_Closed">
                             <Border Background="#202226"
                                     BorderBrush="#3A3E47"
@@ -374,6 +375,7 @@
                                     </StackPanel>
 
                                     <StackPanel x:Name="PdfQuickDarkSection">
+                                    <StackPanel x:Name="QuickDarkModePanel">
                                     <TextBlock Text="DARK MODE" Style="{StaticResource QuickSectionLabelStyle}" />
 
                                     <DockPanel Margin="0,0,0,2">
@@ -464,6 +466,78 @@
                                         </UniformGrid>
                                     </Border>
 
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="QuickSoftPaperPanel" Visibility="Collapsed">
+                                        <TextBlock Text="SOFT PAPER" Style="{StaticResource QuickSectionLabelStyle}" />
+
+                                        <CheckBox x:Name="QuickSoftPaperEnabledCheck"
+                                                  Style="{StaticResource SettingsCheckBoxStyle}"
+                                                  Content="Soft Paper eye-comfort filter"
+                                                  FontSize="12.5"
+                                                  Margin="0,0,0,8"
+                                                  ToolTip="Applies the Soft Paper shader to PDF pages in light mode"
+                                                  Click="QuickSoftPaperEnabledCheck_Click" />
+                                        <TextBlock x:Name="QuickSoftPaperUnavailableNote"
+                                                   Style="{StaticResource SettingsHintStyle}"
+                                                   Foreground="#D9A66A"
+                                                   Margin="0,-2,0,8"
+                                                   Visibility="Collapsed"
+                                                   Text="Unavailable on this display: needs GPU rendering and a working shader compiler." />
+
+                                        <DockPanel Margin="0,0,0,2">
+                                            <Border DockPanel.Dock="Right" Background="#26292F" BorderBrush="#343842" BorderThickness="1" CornerRadius="3" Padding="6,1" MinWidth="38">
+                                                <TextBlock x:Name="QuickSoftPaperLevelValue" Text="91%" Style="{StaticResource QuickValueTextStyle}" />
+                                            </Border>
+                                            <TextBlock Text="Paper brightness" Style="{StaticResource QuickSliderLabelStyle}" />
+                                        </DockPanel>
+                                        <Slider x:Name="QuickSoftPaperLevelSlider"
+                                                Style="{StaticResource ModernSliderStyle}"
+                                                Minimum="86"
+                                                Maximum="96"
+                                                TickFrequency="1"
+                                                IsSnapToTickEnabled="True"
+                                                ToolTip="Peak paper luminance · lower is gentler on the eyes (86–96%)"
+                                                Margin="0,0,0,8"
+                                                ValueChanged="QuickSoftPaperSlider_ValueChanged" />
+
+                                        <DockPanel Margin="0,0,0,2">
+                                            <Border DockPanel.Dock="Right" Background="#26292F" BorderBrush="#343842" BorderThickness="1" CornerRadius="3" Padding="6,1" MinWidth="38">
+                                                <TextBlock x:Name="QuickSoftPaperGrainValue" Text="35%" Style="{StaticResource QuickValueTextStyle}" />
+                                            </Border>
+                                            <TextBlock Text="Paper grain" Style="{StaticResource QuickSliderLabelStyle}" />
+                                        </DockPanel>
+                                        <Slider x:Name="QuickSoftPaperGrainSlider"
+                                                Style="{StaticResource ModernSliderStyle}"
+                                                Minimum="0"
+                                                Maximum="100"
+                                                TickFrequency="1"
+                                                IsSnapToTickEnabled="True"
+                                                ToolTip="Fine grain that breaks up glare on large white areas (0–100%)"
+                                                Margin="0,0,0,8"
+                                                ValueChanged="QuickSoftPaperSlider_ValueChanged" />
+
+                                        <DockPanel Margin="0,0,0,2">
+                                            <Border DockPanel.Dock="Right" Background="#26292F" BorderBrush="#343842" BorderThickness="1" CornerRadius="3" Padding="6,1" MinWidth="38">
+                                                <TextBlock x:Name="QuickSoftPaperWarmthValue" Text="55%" Style="{StaticResource QuickValueTextStyle}" />
+                                            </Border>
+                                            <TextBlock Text="Warmth" Style="{StaticResource QuickSliderLabelStyle}" />
+                                        </DockPanel>
+                                        <Slider x:Name="QuickSoftPaperWarmthSlider"
+                                                Style="{StaticResource ModernSliderStyle}"
+                                                Minimum="0"
+                                                Maximum="100"
+                                                TickFrequency="1"
+                                                IsSnapToTickEnabled="True"
+                                                ToolTip="Paper temperature · 0% neutral, 100% warm amber"
+                                                Margin="0,0,0,8"
+                                                ValueChanged="QuickSoftPaperSlider_ValueChanged" />
+
+                                        <TextBlock Text="Moving a slider turns the filter on."
+                                                   Style="{StaticResource SettingsHintStyle}"
+                                                   FontSize="11"
+                                                   Margin="0,0,0,2" />
+                                    </StackPanel>
                                     </StackPanel>
 
                                     <Rectangle Height="1" Fill="#2F333B" Margin="0,12,0,12" />
@@ -1937,6 +2011,163 @@
                                                 <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0"
                                                            Text="The toolbar moon toggles PDF dark mode. When a Markdown file is open it switches between light and dark Markdown themes instead; the app chrome always stays dark." />
                                             </Border>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Light-mode comfort" Style="{StaticResource SettingsCardTitleStyle}" />
+                                                <Button x:Name="ResetSoftPaperButton" Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Reset section" Tag="SoftPaper" Click="ResetSection_Click" />
+                                            </Grid>
+
+                                            <CheckBox x:Name="SetSoftPaperEnabledCheck" Style="{StaticResource SettingsCheckBoxStyle}"
+                                                      Content="Soft Paper (eases glare on bright pages)"
+                                                      Click="SoftPaperCheck_Click" />
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,3,0,10"
+                                                       Text="A GPU display pass over PDF pages in light mode: warm paper stock, capped peak white, ink lifted off pure black, and fine grain. Dark mode and Markdown are unaffected, and cached pages are not re-rendered." />
+                                            <TextBlock x:Name="SetSoftPaperUnavailableNote"
+                                                       Style="{StaticResource SettingsHintStyle}"
+                                                       Foreground="#D9A66A"
+                                                       Margin="0,-6,0,10"
+                                                       Visibility="Collapsed"
+                                                       Text="Unavailable on this display: custom effects need hardware rendering and a working shader compiler." />
+
+                                            <StackPanel x:Name="SetSoftPaperOptionsPanel">
+                                                <Grid Margin="0,0,0,6">
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <Grid Grid.Row="0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="Strength" Style="{StaticResource SettingsLabelStyle}" />
+                                                        <TextBox x:Name="SetSoftPaperStrengthVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                                 Tag="{Binding ElementName=SetSoftPaperStrengthSlider}" Text="100%"
+                                                                 ToolTip="Type a value and press Enter (0–100%)"
+                                                                 LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                        <Button x:Name="SetSoftPaperStrengthReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                                Margin="3,0,0,0" Tag="{Binding ElementName=SetSoftPaperStrengthSlider}" ToolTip="Reset to default (100%)" Click="SliderReset_Click" />
+                                                    </Grid>
+                                                    <TextBlock Grid.Row="1" Text="Blend between the original page (0%) and the Soft Paper look (100%)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                    <Slider Grid.Row="2" x:Name="SetSoftPaperStrengthSlider" Style="{StaticResource ModernSliderStyle}" Tag="100"
+                                                            Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                            ValueChanged="SoftPaperSettingsChanged" />
+                                                </Grid>
+
+                                                <Grid Margin="0,0,0,6">
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <Grid Grid.Row="0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="Warmth" Style="{StaticResource SettingsLabelStyle}" />
+                                                        <TextBox x:Name="SetSoftPaperWarmthVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                                 Tag="{Binding ElementName=SetSoftPaperWarmthSlider}" Text="55%"
+                                                                 ToolTip="Type a value and press Enter (0–100%)"
+                                                                 LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                        <Button x:Name="SetSoftPaperWarmthReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                                Margin="3,0,0,0" Tag="{Binding ElementName=SetSoftPaperWarmthSlider}" ToolTip="Reset to default (55%)" Click="SliderReset_Click" />
+                                                    </Grid>
+                                                    <TextBlock Grid.Row="1" Text="Paper temperature: 0% neutral stock, 100% warm amber." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                    <Slider Grid.Row="2" x:Name="SetSoftPaperWarmthSlider" Style="{StaticResource ModernSliderStyle}" Tag="55"
+                                                            Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                            ValueChanged="SoftPaperSettingsChanged" />
+                                                </Grid>
+
+                                                <Grid Margin="0,0,0,6">
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <Grid Grid.Row="0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="Paper brightness" Style="{StaticResource SettingsLabelStyle}" />
+                                                        <TextBox x:Name="SetSoftPaperLevelVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                                 Tag="{Binding ElementName=SetSoftPaperLevelSlider}" Text="91%"
+                                                                 ToolTip="Type a value and press Enter (86–96%)"
+                                                                 LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                        <Button x:Name="SetSoftPaperLevelReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                                Margin="3,0,0,0" Tag="{Binding ElementName=SetSoftPaperLevelSlider}" ToolTip="Reset to default (91%)" Click="SliderReset_Click" />
+                                                    </Grid>
+                                                    <TextBlock Grid.Row="1" Text="Peak paper luminance; lower is gentler on the eyes (86–96%)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                    <Slider Grid.Row="2" x:Name="SetSoftPaperLevelSlider" Style="{StaticResource ModernSliderStyle}" Tag="91"
+                                                            Minimum="86" Maximum="96" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                            ValueChanged="SoftPaperSettingsChanged" />
+                                                </Grid>
+
+                                                <Grid Margin="0,0,0,6">
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <Grid Grid.Row="0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="Paper grain" Style="{StaticResource SettingsLabelStyle}" />
+                                                        <TextBox x:Name="SetSoftPaperGrainVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                                 Tag="{Binding ElementName=SetSoftPaperGrainSlider}" Text="35%"
+                                                                 ToolTip="Type a value and press Enter (0–100%)"
+                                                                 LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                        <Button x:Name="SetSoftPaperGrainReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                                Margin="3,0,0,0" Tag="{Binding ElementName=SetSoftPaperGrainSlider}" ToolTip="Reset to default (35%)" Click="SliderReset_Click" />
+                                                    </Grid>
+                                                    <TextBlock Grid.Row="1" Text="Fine grain that breaks up the glare of large white areas." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                    <Slider Grid.Row="2" x:Name="SetSoftPaperGrainSlider" Style="{StaticResource ModernSliderStyle}" Tag="35"
+                                                            Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                            ValueChanged="SoftPaperSettingsChanged" />
+                                                </Grid>
+
+                                                <Grid Margin="0,0,0,2">
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <Grid Grid.Row="0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="Focus band" Style="{StaticResource SettingsLabelStyle}" />
+                                                        <TextBox x:Name="SetSoftPaperFocusVal" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}"
+                                                                 Tag="{Binding ElementName=SetSoftPaperFocusSlider}" Text="0%"
+                                                                 ToolTip="Type a value and press Enter (0–100%)"
+                                                                 LostFocus="SliderValueBox_LostFocus" KeyDown="SliderValueBox_KeyDown" />
+                                                        <Button x:Name="SetSoftPaperFocusReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
+                                                                Margin="3,0,0,0" Tag="{Binding ElementName=SetSoftPaperFocusSlider}" ToolTip="Reset to default (0%)" Click="SliderReset_Click" />
+                                                    </Grid>
+                                                    <TextBlock Grid.Row="1" Text="Softly dims everything outside a reading band at the middle of the viewport (0% = off)." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                    <Slider Grid.Row="2" x:Name="SetSoftPaperFocusSlider" Style="{StaticResource ModernSliderStyle}" Tag="0"
+                                                            Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                            ValueChanged="SoftPaperSettingsChanged" />
+                                                </Grid>
+                                            </StackPanel>
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
