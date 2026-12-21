@@ -450,7 +450,7 @@ public sealed class ChatSettings
 
 /// <summary>
 /// Benchmark-backed chat defaults and per-model presets. Selecting a known model applies its
-/// preset; every value remains editable in Settings → Chat.
+/// preset; every value remains editable in Settings → Prompts & Output.
 /// </summary>
 public static class ChatModelPresets
 {

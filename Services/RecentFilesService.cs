@@ -35,6 +35,7 @@ public sealed class RecentFilesService
             State.Chat ??= new ChatSettings();
             State.ChatSettingsVersion = ChatModelPresets.CurrentSettingsVersion;
         }
+        AiProviderManagement.EnsureInitialized(State);
     }
 
     public void Load()
@@ -72,9 +73,13 @@ public sealed class RecentFilesService
                 loaded.SoftPaper.Normalize();
                 loaded.Embedding ??= new AiProviderSettings();
                 loaded.Decision ??= new AiProviderSettings();
+                loaded.Fast ??= new AiProviderSettings();
                 loaded.Llm.Normalize();
                 loaded.Embedding.Normalize();
                 loaded.Decision.Normalize();
+                loaded.Fast.Normalize();
+                loaded.FastModel = (loaded.FastModel ?? string.Empty).Trim();
+                AiProviderManagement.EnsureInitialized(loaded);
                 loaded.DecisionRelevanceThreshold = Math.Round(Math.Clamp(
                     loaded.DecisionRelevanceThreshold,
                     ChatModelPresets.MinDecisionRelevanceThreshold,
@@ -101,9 +106,13 @@ public sealed class RecentFilesService
             State.Llm ??= new AiProviderSettings();
             State.Embedding ??= new AiProviderSettings();
             State.Decision ??= new AiProviderSettings();
+            State.Fast ??= new AiProviderSettings();
             State.Llm.Normalize();
             State.Embedding.Normalize();
             State.Decision.Normalize();
+            State.Fast.Normalize();
+            State.FastModel = (State.FastModel ?? string.Empty).Trim();
+            AiProviderManagement.NormalizeState(State);
             State.DecisionRelevanceThreshold = Math.Round(Math.Clamp(
                 State.DecisionRelevanceThreshold,
                 ChatModelPresets.MinDecisionRelevanceThreshold,

@@ -5,7 +5,10 @@ public enum AiRole
 {
     Llm,
     Embedding,
-    Decision
+    Decision,
+
+    /// <summary>Optional fast/lightweight model used for low-latency tasks and presets.</summary>
+    Fast
 }
 
 /// <summary>Supported official API families. Ollama local and Ollama Cloud share the native Ollama protocol.</summary>
@@ -70,9 +73,12 @@ public static class AiProviders
         (OpenAiCompatible, AiRole.Llm) => "gpt-4o-mini",
         (OpenAiCompatible, AiRole.Embedding) => "text-embedding-3-small",
         (OpenAiCompatible, AiRole.Decision) => "gpt-4o-mini",
+        (OpenAiCompatible, AiRole.Fast) => "gpt-4o-mini",
         (Google, AiRole.Llm) => "gemini-2.5-flash",
         (Google, AiRole.Embedding) => "gemini-embedding-2",
         (Google, AiRole.Decision) => "gemini-decision-2",
+        (Google, AiRole.Fast) => "gemini-2.5-flash",
+        (OllamaCloud, AiRole.Fast) => "gemma4:31b",
         _ => string.Empty
     };
 
@@ -127,6 +133,9 @@ public static class AiProviders
 /// <summary>Persisted per-role provider configuration. API keys are stored DPAPI-encrypted.</summary>
 public sealed class AiProviderSettings
 {
+    /// <summary>Registry connection this role is assigned to, when configured through the Providers page.</summary>
+    public string ConnectionId { get; set; } = string.Empty;
+
     /// <summary>Empty means "auto": use the role environment variable, otherwise Ollama local.</summary>
     public string Provider { get; set; } = string.Empty;
     public string Endpoint { get; set; } = string.Empty;
@@ -138,6 +147,7 @@ public sealed class AiProviderSettings
 
     public void Normalize()
     {
+        ConnectionId = (ConnectionId ?? string.Empty).Trim();
         Provider = (Provider ?? string.Empty).Trim().ToLowerInvariant();
         Endpoint = (Endpoint ?? string.Empty).Trim();
         ApiKeyProtected = (ApiKeyProtected ?? string.Empty).Trim();
@@ -153,7 +163,8 @@ public sealed record AiRuntimeConfig(
     string Endpoint,
     string ApiKey,
     string Model,
-    int? Dimensions)
+    int? Dimensions,
+    bool RequiresApiKey = true)
 {
     public string ProviderDisplayName => AiProviders.DisplayName(Provider);
     public bool IsOllama => Provider is AiProviders.Ollama or AiProviders.OllamaCloud;

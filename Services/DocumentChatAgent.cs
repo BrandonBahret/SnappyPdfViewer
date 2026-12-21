@@ -330,7 +330,7 @@ public sealed class DocumentChatAgent
             answer.Append(
                 $"I couldn't find any excerpts that {decisionModel} judged relevant to this question " +
                 $"at the current {request.DecisionThreshold:0.00} threshold. Try rephrasing the question or lowering the " +
-                "relevance threshold in Settings → Chat.");
+                "relevance threshold in Settings → Structured / Backend.");
             traces.Add(new ChatRetrievalTrace(
                 0,
                 request.Question,

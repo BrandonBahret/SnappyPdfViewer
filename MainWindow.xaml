@@ -1227,66 +1227,10 @@
                                             <RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
                                         <TextBlock Grid.Row="0" Grid.Column="0" Text="Server" Foreground="{StaticResource TextMutedBrush}" FontSize="11.5" VerticalAlignment="Center" Margin="4,0,0,0" />
-                                        <TextBox x:Name="OllamaEndpointBox" Grid.Row="0" Grid.Column="1" Style="{StaticResource ChromeInputStyle}" Height="28" Padding="8,3" VerticalContentAlignment="Center" Text="http://localhost:11434" ToolTip="Local Ollama server URL (cloud providers use Settings → Chat)" />
+                                        <TextBox x:Name="OllamaEndpointBox" Grid.Row="0" Grid.Column="1" Style="{StaticResource ChromeInputStyle}" Height="28" Padding="8,3" VerticalContentAlignment="Center" Text="http://localhost:11434" ToolTip="Local Ollama server URL (cloud providers are configured in Settings → Providers)" />
                                         <TextBlock Grid.Row="1" Grid.Column="0" Text="Model" Foreground="{StaticResource TextMutedBrush}" FontSize="11.5" VerticalAlignment="Center" Margin="4,5,0,0" />
-                                        <ComboBox x:Name="EmbeddingModelBox" Grid.Row="1" Grid.Column="1" Height="28" Padding="8,3" VerticalContentAlignment="Center" Margin="0,5,6,0" Background="#282A30" Foreground="#F1F2F4" BorderBrush="#41444D" BorderThickness="1" FontSize="12.5" IsEditable="False" ToolTip="Choose an installed Ollama model">
-                                            <ComboBox.Template>
-                                                <ControlTemplate TargetType="ComboBox">
-                                                    <Grid>
-                                                        <ToggleButton x:Name="DropDownButton" Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" Background="#282A30" BorderBrush="#565A65" BorderThickness="1">
-                                                            <ToggleButton.Template>
-                                                                <ControlTemplate TargetType="ToggleButton">
-                                                                    <Border x:Name="ButtonBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4">
-                                                                        <Grid>
-                                                                            <ContentPresenter Margin="8,0,28,0" HorizontalAlignment="Left" VerticalAlignment="Center" />
-                                                                            <Path Data="M 0 0 L 4 4 L 8 0 Z" Fill="#F1F2F4" Width="8" Height="4" Stretch="Fill" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0" />
-                                                                        </Grid>
-                                                                    </Border>
-                                                                    <ControlTemplate.Triggers>
-                                                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ButtonBorder" Property="BorderBrush" Value="#9AA3B2" /></Trigger>
-                                                                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="ButtonBorder" Property="Background" Value="#373A43" /></Trigger>
-                                                                    </ControlTemplate.Triggers>
-                                                                </ControlTemplate>
-                                                            </ToggleButton.Template>
-                                                        </ToggleButton>
-                                                        <ContentPresenter x:Name="SelectionPresenter" IsHitTestVisible="False" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" Margin="8,0,30,0" VerticalAlignment="Center" TextElement.Foreground="#FFFFFF" />
-                                                        <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
-                                                            <Border Background="#1F2126" BorderBrush="#737987" BorderThickness="1" CornerRadius="3" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="260">
-                                                                <ScrollViewer CanContentScroll="True" SnapsToDevicePixels="True">
-                                                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
-                                                                </ScrollViewer>
-                                                            </Border>
-                                                        </Popup>
-                                                    </Grid>
-                                                    <ControlTemplate.Triggers>
-                                                        <Trigger Property="IsEnabled" Value="False">
-                                                            <Setter TargetName="DropDownButton" Property="Opacity" Value="0.65" />
-                                                            <Setter TargetName="SelectionPresenter" Property="TextElement.Foreground" Value="#C5C8CE" />
-                                                        </Trigger>
-                                                    </ControlTemplate.Triggers>
-                                                </ControlTemplate>
-                                            </ComboBox.Template>
-                                            <ComboBox.ItemContainerStyle>
-                                                <Style TargetType="ComboBoxItem">
-                                                    <Setter Property="Background" Value="#1F2126" />
-                                                    <Setter Property="Foreground" Value="#FFFFFF" />
-                                                    <Setter Property="Padding" Value="9,7" />
-                                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                                    <Setter Property="FontSize" Value="12.5" />
-                                                    <Style.Triggers>
-                                                        <Trigger Property="IsHighlighted" Value="True">
-                                                            <Setter Property="Background" Value="#3A5274" />
-                                                            <Setter Property="Foreground" Value="#FFFFFF" />
-                                                        </Trigger>
-                                                        <Trigger Property="IsSelected" Value="True">
-                                                            <Setter Property="Background" Value="#30445F" />
-                                                            <Setter Property="Foreground" Value="#FFFFFF" />
-                                                        </Trigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </ComboBox.ItemContainerStyle>
-                                        </ComboBox>
-                                        <Button Grid.Row="1" Grid.Column="2" Margin="0,5,0,0" Padding="9,3" Height="28" Content="Load models" Click="LoadOllamaModels_Click" ToolTip="Get installed models from Ollama" />
+                                        <controls:AiModelPicker x:Name="EmbeddingModelPicker" Grid.Row="1" Grid.Column="1" Margin="0,5,6,0" MinHeight="28" ToolTip="Search and choose an enabled embedding provider / model" SelectionChanged="EmbeddingModelPicker_SelectionChanged" />
+                                        <Button Grid.Row="1" Grid.Column="2" Margin="0,5,0,0" Padding="9,3" Height="28" Content="Refresh" Click="LoadOllamaModels_Click" ToolTip="Test connected providers and refresh model lists" />
                                     </Grid>
                                     <TextBlock x:Name="OllamaModelsStatus" Text="Load models from the selected provider, then choose an embedding model." Foreground="{StaticResource TextMutedBrush}" FontSize="10.5" TextWrapping="Wrap" Margin="4,7,0,2" />
                                 </StackPanel>
@@ -1475,14 +1419,14 @@
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
                                     <TextBlock Grid.Row="0" Grid.Column="0" Text="Server" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatSetupLabelFontSize}" VerticalAlignment="Center" Margin="{DynamicResource ChatSetupLabelMargin}" />
-                                    <TextBox x:Name="ChatEndpointBox" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource ChromeInputStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" Padding="{DynamicResource ChatSetupInputPadding}" FontSize="{DynamicResource ChatSetupControlFontSize}" Text="http://localhost:11434" ToolTip="Local Ollama server URL (cloud providers use Settings → Chat)" />
+                                    <TextBox x:Name="ChatEndpointBox" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource ChromeInputStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" Padding="{DynamicResource ChatSetupInputPadding}" FontSize="{DynamicResource ChatSetupControlFontSize}" Text="http://localhost:11434" ToolTip="Local Ollama server URL (cloud providers are configured in Settings → Providers)" />
                                     <TextBlock Grid.Row="1" Grid.Column="0" Text="Chat" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatSetupLabelFontSize}" VerticalAlignment="Center" Margin="{DynamicResource ChatSetupRowLabelMargin}" />
-                                    <ComboBox x:Name="ChatModelBox" Grid.Row="1" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" FontSize="{DynamicResource ChatSetupControlFontSize}" Margin="{DynamicResource ChatSetupModelMargin}" ToolTip="Choose an installed Ollama chat model" SelectionChanged="ChatModelBox_SelectionChanged" />
-                                    <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource PresetButtonStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" Padding="{DynamicResource ChatSetupLoadButtonPadding}" Margin="{DynamicResource ChatSetupRowControlMargin}" FontSize="{DynamicResource ChatSetupControlFontSize}" Content="Load" Click="LoadChatModels_Click" ToolTip="Load installed models from Ollama" />
+                                    <controls:AiModelPicker x:Name="ChatModelPicker" Grid.Row="1" Grid.Column="1" MinHeight="{DynamicResource ChatSetupControlHeight}" FontSize="{DynamicResource ChatSetupControlFontSize}" Margin="{DynamicResource ChatSetupModelMargin}" ToolTip="Search and choose an enabled provider / model" SelectionChanged="ChatModelPicker_SelectionChanged" />
+                                    <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource PresetButtonStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" Padding="{DynamicResource ChatSetupLoadButtonPadding}" Margin="{DynamicResource ChatSetupRowControlMargin}" FontSize="{DynamicResource ChatSetupControlFontSize}" Content="Refresh" Click="LoadChatModels_Click" ToolTip="Test connected providers and refresh their model lists" />
                                     <TextBlock Grid.Row="2" Grid.Column="0" Text="Index" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatSetupLabelFontSize}" VerticalAlignment="Center" Margin="{DynamicResource ChatSetupRowLabelMargin}" ToolTip="Embedding model used to index this document for retrieval" />
-                                    <ComboBox x:Name="ChatEmbeddingModelBox" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" FontSize="{DynamicResource ChatSetupControlFontSize}" Margin="{DynamicResource ChatSetupRowControlMargin}" ToolTip="Choose an installed Ollama embedding model" SelectionChanged="ChatEmbeddingModelBox_SelectionChanged" />
+                                    <controls:AiModelPicker x:Name="ChatEmbeddingPicker" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" MinHeight="{DynamicResource ChatSetupControlHeight}" FontSize="{DynamicResource ChatSetupControlFontSize}" Margin="{DynamicResource ChatSetupRowControlMargin}" ToolTip="Search and choose an enabled embedding provider / model" SelectionChanged="ChatEmbeddingPicker_SelectionChanged" />
                                     <TextBlock Grid.Row="3" Grid.Column="0" Text="Filter" Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatSetupLabelFontSize}" VerticalAlignment="Center" Margin="{DynamicResource ChatSetupRowLabelMargin}" ToolTip="Optional decision model that filters irrelevant excerpts. Choose Off to disable." />
-                                    <ComboBox x:Name="ChatDecisionModelBox" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" MinHeight="{DynamicResource ChatSetupControlHeight}" FontSize="{DynamicResource ChatSetupControlFontSize}" Margin="{DynamicResource ChatSetupRowControlMargin}" ToolTip="Optional decision model that filters irrelevant excerpts (Off disables)" SelectionChanged="ChatDecisionModelBox_SelectionChanged" />
+                                    <controls:AiModelPicker x:Name="ChatDecisionPicker" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" MinHeight="{DynamicResource ChatSetupControlHeight}" FontSize="{DynamicResource ChatSetupControlFontSize}" Margin="{DynamicResource ChatSetupRowControlMargin}" ToolTip="Optional decision model that filters irrelevant excerpts (Off disables)" SelectionChanged="ChatDecisionPicker_SelectionChanged" />
                                     <Grid x:Name="ChatScopeRow" Grid.Row="4" Grid.ColumnSpan="3" Margin="{DynamicResource ChatSetupRowControlMargin}" Visibility="Collapsed">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
@@ -1499,7 +1443,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock x:Name="ChatModelsStatus" Grid.Column="0" Text="Load models from the selected providers, then choose a chat model." Foreground="{StaticResource TextMutedBrush}" FontSize="{DynamicResource ChatSetupSmallFontSize}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                    <Button Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Chat settings…" FontSize="{DynamicResource ChatSetupLinkFontSize}" Padding="{DynamicResource ChatSetupLinkPadding}" Margin="{DynamicResource ChatSetupLinkMargin}" VerticalAlignment="Top" Click="OpenChatSettingsTab_Click" ToolTip="Open Settings → Chat" />
+                                    <Button Grid.Column="1" Style="{StaticResource LinkButtonStyle}" Content="Prompts &amp; output…" FontSize="{DynamicResource ChatSetupLinkFontSize}" Padding="{DynamicResource ChatSetupLinkPadding}" Margin="{DynamicResource ChatSetupLinkMargin}" VerticalAlignment="Top" Click="OpenChatSettingsTab_Click" ToolTip="Open Settings → Prompts &amp; Output" />
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -1929,7 +1873,7 @@
                                            Foreground="{StaticResource TextPrimaryBrush}"
                                            FontSize="19"
                                            FontWeight="SemiBold" />
-                                <TextBlock Text="Reading, navigation, Markdown styling, chat tuning, and advanced controls. Changes apply live."
+                                <TextBlock Text="Reading, navigation, Markdown styling, AI providers/models, chat tuning, and advanced controls. Changes apply live."
                                            Foreground="{StaticResource TextMutedBrush}"
                                            FontSize="11.5"
                                            TextWrapping="Wrap"
@@ -1971,11 +1915,29 @@
                                              Content="Markdown"
                                              GroupName="SettingsTab"
                                              Checked="SettingsTab_Checked" />
-                                <RadioButton x:Name="SettingsTabChat"
+                                <Border Height="1" Background="#2E3138" Margin="4,10,4,8" />
+                                <TextBlock Text="AI" Foreground="#7F8896" FontSize="10" FontWeight="SemiBold" Margin="8,0,0,4" />
+                                <RadioButton x:Name="SettingsTabProviders"
                                              Style="{StaticResource SettingsNavStyle}"
-                                             Content="Chat"
+                                             Content="Providers"
                                              GroupName="SettingsTab"
                                              Checked="SettingsTab_Checked" />
+                                <RadioButton x:Name="SettingsTabModels"
+                                             Style="{StaticResource SettingsNavStyle}"
+                                             Content="Models"
+                                             GroupName="SettingsTab"
+                                             Checked="SettingsTab_Checked" />
+                                <RadioButton x:Name="SettingsTabPrompts"
+                                             Style="{StaticResource SettingsNavStyle}"
+                                             Content="Prompts &amp; Output"
+                                             GroupName="SettingsTab"
+                                             Checked="SettingsTab_Checked" />
+                                <RadioButton x:Name="SettingsTabStructured"
+                                             Style="{StaticResource SettingsNavStyle}"
+                                             Content="Structured / Backend"
+                                             GroupName="SettingsTab"
+                                             Checked="SettingsTab_Checked" />
+                                <Border Height="1" Background="#2E3138" Margin="4,8,4,10" />
                                 <RadioButton x:Name="SettingsTabAdvanced"
                                              Style="{StaticResource SettingsNavStyle}"
                                              Content="Advanced"
@@ -2733,100 +2695,102 @@
                                     </Border>
                                 </StackPanel>
 
-                                <!-- ============ CHAT ============ -->
-                                <StackPanel x:Name="SettingsPanelChat" Visibility="Collapsed">
+                                <!-- ============ PROVIDERS ============ -->
+                                <StackPanel x:Name="SettingsPanelProviders" Visibility="Collapsed">
                                     <Border Style="{StaticResource SettingsCardStyle}">
                                         <StackPanel>
-                                            <TextBlock Text="AI providers" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
-                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,8"
-                                                       Text="Configure each role independently. Providers include local Ollama, Ollama Cloud, any OpenAI-compatible API (OpenAI, Mistral, Groq, etc.), and Google Gemini. Leave fields blank to use environment variables: SNAPPY_LLM_*, SNAPPY_EMBEDDING_* and SNAPPY_DECISION_* for PROVIDER, ENDPOINT, API_KEY, MODEL, DIMENSIONS; provider-standard fallbacks are OPENAI_API_KEY, OPENAI_BASE_URL, GEMINI_API_KEY / GOOGLE_API_KEY, and OLLAMA_API_KEY. Saved API keys are encrypted with Windows DPAPI." />
-
-                                            <Border Background="#22252B" BorderBrush="#343943" BorderThickness="1" CornerRadius="7" Padding="10,8" Margin="0,0,0,8">
-                                                <StackPanel>
-                                                    <TextBlock Text="LLM / Chat" Foreground="#E7EBF2" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6" />
-                                                    <Grid>
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="78" />
-                                                            <ColumnDefinition Width="*" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <Grid.RowDefinitions>
-                                                            <RowDefinition Height="Auto" />
-                                                            <RowDefinition Height="Auto" />
-                                                            <RowDefinition Height="Auto" />
-                                                            <RowDefinition Height="Auto" />
-                                                        </Grid.RowDefinitions>
-                                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Provider" Style="{StaticResource SettingsLabelStyle}" />
-                                                        <ComboBox x:Name="SetLlmProviderCombo" Grid.Row="0" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" Height="28" SelectionChanged="ProviderSettingsCombo_SelectionChanged" />
-                                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Model" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" />
-                                                        <TextBox x:Name="SetLlmModelBox" Grid.Row="1" Grid.Column="1" Height="28" Margin="0,6,0,0" Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="#3A3E46" BorderThickness="1" Padding="7,3" FontSize="11.5" VerticalContentAlignment="Center" LostFocus="ProviderSettingsField_Changed" KeyDown="ProviderSettingsField_KeyDown" ToolTip="Model name, e.g. gemma4:e2b, gpt-4o-mini, gemini-2.5-flash" />
-                                                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Endpoint" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" />
-                                                        <TextBox x:Name="SetLlmEndpointBox" Grid.Row="2" Grid.Column="1" Height="28" Margin="0,6,0,0" Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="#3A3E46" BorderThickness="1" Padding="7,3" FontSize="11.5" VerticalContentAlignment="Center" LostFocus="ProviderSettingsField_Changed" KeyDown="ProviderSettingsField_KeyDown" ToolTip="Base endpoint URL, e.g. https://api.openai.com/v1 (do not include /models or /chat/completions)" />
-                                                        <TextBlock Grid.Row="3" Grid.Column="0" Text="API key" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" />
-                                                        <PasswordBox x:Name="SetLlmApiKeyBox" Grid.Row="3" Grid.Column="1" Height="28" Margin="0,6,0,0" Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="#3A3E46" BorderThickness="1" Padding="7,3" FontSize="11.5" VerticalContentAlignment="Center" PasswordChanged="ProviderSettingsPassword_Changed" ToolTip="Stored encrypted with Windows DPAPI; leave blank for local Ollama or to use an environment variable" />
-                                                    </Grid>
-                                                    <TextBlock x:Name="SetLlmProviderStatus" Style="{StaticResource SettingsHintStyle}" Margin="0,6,0,0" />
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="AI provider setup" Style="{StaticResource SettingsCardTitleStyle}" />
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                                    <Button x:Name="RefreshProvidersButton" Style="{StaticResource LinkButtonStyle}" Content="Refresh models" Click="RefreshAllProviderModels_Click" ToolTip="Test connected providers and refresh their model lists" />
+                                                    <Button x:Name="AddCustomProviderButton" Style="{StaticResource PresetButtonStyle}" Content="+ Add Custom Provider" Padding="10,4" FontSize="11.5" Margin="8,0,0,0" Click="AddCustomProvider_Click" ToolTip="Connect any OpenAI-compatible endpoint" />
                                                 </StackPanel>
-                                            </Border>
-
-                                            <Border Background="#22252B" BorderBrush="#343943" BorderThickness="1" CornerRadius="7" Padding="10,8" Margin="0,0,0,8">
-                                                <StackPanel>
-                                                    <TextBlock Text="Embedding" Foreground="#E7EBF2" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6" />
-                                                    <Grid>
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="78" />
-                                                            <ColumnDefinition Width="*" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <Grid.RowDefinitions>
-                                                            <RowDefinition Height="Auto" />
-                                                            <RowDefinition Height="Auto" />
-                                                            <RowDefinition Height="Auto" />
-                                                            <RowDefinition Height="Auto" />
-                                                            <RowDefinition Height="Auto" />
-                                                        </Grid.RowDefinitions>
-                                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Provider" Style="{StaticResource SettingsLabelStyle}" />
-                                                        <ComboBox x:Name="SetEmbeddingProviderCombo" Grid.Row="0" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" Height="28" SelectionChanged="ProviderSettingsCombo_SelectionChanged" />
-                                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Model" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" />
-                                                        <TextBox x:Name="SetEmbeddingModelBox" Grid.Row="1" Grid.Column="1" Height="28" Margin="0,6,0,0" Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="#3A3E46" BorderThickness="1" Padding="7,3" FontSize="11.5" VerticalContentAlignment="Center" LostFocus="ProviderSettingsField_Changed" KeyDown="ProviderSettingsField_KeyDown" ToolTip="Model name, e.g. embeddinggemma-2:740m, text-embedding-3-small, gemini-embedding-2" />
-                                                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Endpoint" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" />
-                                                        <TextBox x:Name="SetEmbeddingEndpointBox" Grid.Row="2" Grid.Column="1" Height="28" Margin="0,6,0,0" Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="#3A3E46" BorderThickness="1" Padding="7,3" FontSize="11.5" VerticalContentAlignment="Center" LostFocus="ProviderSettingsField_Changed" KeyDown="ProviderSettingsField_KeyDown" ToolTip="Base endpoint URL, e.g. https://api.openai.com/v1 (do not include /models or /embeddings)" />
-                                                        <TextBlock Grid.Row="3" Grid.Column="0" Text="API key" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" />
-                                                        <PasswordBox x:Name="SetEmbeddingApiKeyBox" Grid.Row="3" Grid.Column="1" Height="28" Margin="0,6,0,0" Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="#3A3E46" BorderThickness="1" Padding="7,3" FontSize="11.5" VerticalContentAlignment="Center" PasswordChanged="ProviderSettingsPassword_Changed" ToolTip="Stored encrypted with Windows DPAPI; leave blank for local Ollama or to use an environment variable" />
-                                                        <TextBlock Grid.Row="4" Grid.Column="0" Text="Dimensions" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" ToolTip="Optional output vector dimensions (Matryoshka truncation where supported)" />
-                                                        <TextBox x:Name="SetEmbeddingDimensionsBox" Grid.Row="4" Grid.Column="1" Height="28" Margin="0,6,0,0" Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="#3A3E46" BorderThickness="1" Padding="7,3" FontSize="11.5" VerticalContentAlignment="Center" LostFocus="ProviderSettingsField_Changed" KeyDown="ProviderSettingsField_KeyDown" ToolTip="Optional output dimensions, e.g. 768 or 1536; leave blank for provider/model default" />
-                                                    </Grid>
-                                                    <TextBlock x:Name="SetEmbeddingProviderStatus" Style="{StaticResource SettingsHintStyle}" Margin="0,6,0,0" />
-                                                </StackPanel>
-                                            </Border>
-
-                                            <Border Background="#22252B" BorderBrush="#343943" BorderThickness="1" CornerRadius="7" Padding="10,8">
-                                                <StackPanel>
-                                                    <TextBlock Text="Decision / relevance scoring" Foreground="#E7EBF2" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6" />
-                                                    <Grid>
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="78" />
-                                                            <ColumnDefinition Width="*" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <Grid.RowDefinitions>
-                                                            <RowDefinition Height="Auto" />
-                                                            <RowDefinition Height="Auto" />
-                                                            <RowDefinition Height="Auto" />
-                                                            <RowDefinition Height="Auto" />
-                                                        </Grid.RowDefinitions>
-                                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Provider" Style="{StaticResource SettingsLabelStyle}" />
-                                                        <ComboBox x:Name="SetDecisionProviderCombo" Grid.Row="0" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" Height="28" SelectionChanged="ProviderSettingsCombo_SelectionChanged" />
-                                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Model" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" />
-                                                        <TextBox x:Name="SetDecisionModelBox" Grid.Row="1" Grid.Column="1" Height="28" Margin="0,6,0,0" Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="#3A3E46" BorderThickness="1" Padding="7,3" FontSize="11.5" VerticalContentAlignment="Center" LostFocus="ProviderSettingsField_Changed" KeyDown="ProviderSettingsField_KeyDown" ToolTip="Decision model: nimble / clef, gemini-decision-2, or any chat model for JSON scoring" />
-                                                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Endpoint" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" />
-                                                        <TextBox x:Name="SetDecisionEndpointBox" Grid.Row="2" Grid.Column="1" Height="28" Margin="0,6,0,0" Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="#3A3E46" BorderThickness="1" Padding="7,3" FontSize="11.5" VerticalContentAlignment="Center" LostFocus="ProviderSettingsField_Changed" KeyDown="ProviderSettingsField_KeyDown" ToolTip="Base endpoint URL, e.g. https://api.openai.com/v1 (do not include /models or /chat/completions)" />
-                                                        <TextBlock Grid.Row="3" Grid.Column="0" Text="API key" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" />
-                                                        <PasswordBox x:Name="SetDecisionApiKeyBox" Grid.Row="3" Grid.Column="1" Height="28" Margin="0,6,0,0" Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="#3A3E46" BorderThickness="1" Padding="7,3" FontSize="11.5" VerticalContentAlignment="Center" PasswordChanged="ProviderSettingsPassword_Changed" ToolTip="Stored encrypted with Windows DPAPI; leave blank for local Ollama or to use an environment variable" />
-                                                    </Grid>
-                                                    <TextBlock x:Name="SetDecisionProviderStatus" Style="{StaticResource SettingsHintStyle}" Margin="0,6,0,0" />
-                                                </StackPanel>
-                                            </Border>
+                                            </Grid>
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}"
+                                                       Text="Connect providers once here. Keys are stored encrypted with Windows DPAPI, environment variables keep working as fallbacks, and only the fields that provider needs are shown when you connect." />
+                                            <TextBlock x:Name="ProviderSetupStatusText" Style="{StaticResource SettingsHintStyle}" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Border>
 
+                                    <Grid Margin="4,2,4,7">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Connected Providers" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="1" x:Name="ConnectedProvidersCountText" Foreground="{StaticResource TextMutedBrush}" FontSize="10.5" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <StackPanel x:Name="ConnectedProvidersPanel" Margin="0,0,0,10" />
+
+                                    <Grid Margin="4,4,4,7">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Available / Popular Providers" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" FontWeight="SemiBold" />
+                                            <TextBlock Text="Recommended presets appear first. Connect shows only the fields this provider needs." Style="{StaticResource SettingsHintStyle}" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <StackPanel x:Name="AvailableProvidersPanel" Margin="0,0,0,4" />
+                                    <Button x:Name="ShowMoreProvidersButton" Style="{StaticResource LinkButtonStyle}" HorizontalAlignment="Left"
+                                            Content="Show more providers" Click="ShowMoreProviders_Click"
+                                            ToolTip="Show additional hosted and local OpenAI-compatible providers" />
+                                    <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,8,0,0"
+                                               Text="Provider setup is intentionally separated from daily chat controls. Model visibility and task routing live in Models; answer style and retrieval tuning live in Prompts &amp; Output." />
+                                </StackPanel>
+
+                                <!-- ============ MODELS ============ -->
+                                <StackPanel x:Name="SettingsPanelModels" Visibility="Collapsed">
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <TextBlock Text="Task model slots" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,8"
+                                                       Text="Assign an enabled model from any connected provider to each task. Pickers are searchable and grouped by provider; disabled models are hidden." />
+                                            <StackPanel x:Name="TaskModelSlotsPanel" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Embedding output dimensions" Style="{StaticResource SettingsLabelStyle}" />
+                                                <TextBlock Text="Optional Matryoshka truncation for the index model (e.g. 768 or 1536). Leave blank for the provider default." Style="{StaticResource SettingsHintStyle}" />
+                                            </StackPanel>
+                                            <TextBox x:Name="SetEmbeddingDimensionsBox" Grid.Column="1" Style="{StaticResource SettingsValueBoxStyle}" Width="86" VerticalAlignment="Center"
+                                                     LostFocus="EmbeddingDimensionsBox_LostFocus" KeyDown="EmbeddingDimensionsBox_KeyDown"
+                                                     ToolTip="Optional output dimensions, 1–32768" />
+                                        </Grid>
+                                    </Border>
+
+                                    <Grid Margin="4,2,4,7">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Provider models" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" FontWeight="SemiBold" />
+                                            <TextBlock Text="Models start off by default. Expand a provider to turn models on, turn them all off at once, or add a custom model ID inline." Style="{StaticResource SettingsHintStyle}" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="HideAllModelsButton" Style="{StaticResource LinkButtonStyle}" Content="Turn all off" Click="HideAllModels_Click" ToolTip="Hide every model from all providers in one click (models in use stay visible)" Margin="0,0,8,0" />
+                                            <Button x:Name="RefreshModelsButton" Style="{StaticResource PresetButtonStyle}" Content="Refresh models" Padding="10,5" FontSize="11.5" VerticalAlignment="Center" Click="RefreshAllProviderModels_Click" ToolTip="Query connected providers for their current model lists (new models start off)" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock x:Name="ModelsStatusText" Style="{StaticResource SettingsHintStyle}" Margin="4,0,4,6" />
+                                    <StackPanel x:Name="ProviderModelsPanel" Margin="0,0,0,8" />
+                                </StackPanel>
+
+                                <!-- ============ PROMPTS & OUTPUT ============ -->
+                                <StackPanel x:Name="SettingsPanelPrompts" Visibility="Collapsed">
                                     <Border Style="{StaticResource SettingsCardStyle}">
                                         <StackPanel>
                                             <Grid Margin="0,0,0,8">
@@ -2834,42 +2798,11 @@
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
-                                                <TextBlock Grid.Column="0" Text="Model &amp; preset" Style="{StaticResource SettingsCardTitleStyle}" />
+                                                <TextBlock Grid.Column="0" Text="Chat behavior preset" Style="{StaticResource SettingsCardTitleStyle}" />
                                                 <Button x:Name="ResetChatButton" Grid.Column="1" Style="{StaticResource LinkButtonStyle}"
                                                         Content="Return to Chat defaults" Tag="Chat" Click="ResetSection_Click"
                                                         ToolTip="Restore the benchmarked chat defaults (thinking off, temperature 0.8, 6 excerpts, 9,000-char context, 8 history messages, no extra instructions)" />
                                             </Grid>
-                                            <Grid Margin="0,0,0,6">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="78" />
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <Grid.RowDefinitions>
-                                                    <RowDefinition Height="Auto" />
-                                                    <RowDefinition Height="Auto" />
-                                                    <RowDefinition Height="Auto" />
-                                                </Grid.RowDefinitions>
-                                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Chat model" Style="{StaticResource SettingsLabelStyle}" VerticalAlignment="Center" />
-                                                <ComboBox x:Name="SetChatModelCombo" Grid.Row="0" Grid.Column="1" Style="{StaticResource DarkComboBoxStyle}" Height="28" Margin="0,0,6,0"
-                                                          SelectionChanged="SetChatModelCombo_SelectionChanged"
-                                                          ToolTip="Choose an installed Ollama chat model" />
-                                                <Button Grid.Row="0" Grid.Column="2" Style="{StaticResource PresetButtonStyle}" Height="28" Padding="10,1" FontSize="11"
-                                                        Content="Load" Click="LoadChatModels_Click" ToolTip="Load installed models from Ollama" />
-                                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Index model" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" VerticalAlignment="Center" />
-                                                <ComboBox x:Name="SetChatEmbeddingCombo" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" Height="28" Margin="0,6,0,0"
-                                                          SelectionChanged="SetChatEmbeddingCombo_SelectionChanged"
-                                                          ToolTip="Embedding model used to index documents for retrieval" />
-                                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Decision filter" Style="{StaticResource SettingsLabelStyle}" Margin="0,6,0,0" VerticalAlignment="Center" />
-                                                <ComboBox x:Name="SetChatDecisionModelCombo" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource DarkComboBoxStyle}" Height="28" Margin="0,6,0,0"
-                                                          SelectionChanged="ChatDecisionModelCombo_SelectionChanged"
-                                                          ToolTip="Optional decision model that scores excerpt relevance before chat answers. Choose Off to disable." />
-                                            </Grid>
-                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,8"
-                                                       Text="Decision filter (optional): choose a decision model configured above. Local/cloud Ollama uses System One, Google uses the Decisions API, and OpenAI-compatible providers score with JSON structured output. If scoring fails, chat falls back to unfiltered excerpts." />
-                                            <TextBlock x:Name="SetChatModelsStatus" Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,8"
-                                                       Text="Load models from the selected providers, then choose a chat model." />
-
                                             <Border Background="#22252B" BorderBrush="#343943" BorderThickness="1" CornerRadius="7" Padding="10,8" Margin="0,0,0,8">
                                                 <StackPanel>
                                                     <TextBlock x:Name="SetChatPresetSummary" Text="Active preset: Standard benchmark default" Foreground="#E7EBF2" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" />
@@ -2881,7 +2814,8 @@
                                                     Content="Apply recommended settings for this model" Padding="11,5" FontSize="11.5"
                                                     Click="ApplyChatModelPreset_Click" ToolTip="Reapply this model's preset (overwrites manual tweaks)" />
                                             <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,6,0,0"
-                                                       Text="Picking a chat model here or in the chat panel applies its preset automatically. Manual tweaks below are saved and stay active until you switch models or reset. The index model is used to embed the document for retrieval." />
+                                                       Text="Changing the Primary Reading / Q&amp;A model applies its preset automatically. Manual tweaks below are saved and stay active until you switch models or reset. Model choices live on the Models page." />
+                                            <TextBlock x:Name="SetChatModelsStatus" Style="{StaticResource SettingsHintStyle}" Margin="0,4,0,0" />
                                         </StackPanel>
                                     </Border>
 
@@ -3048,6 +2982,35 @@
                                         </StackPanel>
                                     </Border>
 
+                                    <Border Style="{StaticResource SettingsCardStyle}" Margin="0">
+                                        <StackPanel>
+                                            <TextBlock Text="Extra instructions" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,6"
+                                                       Text="Optional instructions appended to the system prompt. Leave blank for the standard benchmarked prompt; the small-model preset fills this with strict citation and refusal rules." />
+                                            <TextBox x:Name="SetChatInstructionsBox"
+                                                     Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}"
+                                                     BorderBrush="#3A3E46" BorderThickness="1"
+                                                     CaretBrush="{StaticResource TextPrimaryBrush}" SelectionBrush="#4E6C93"
+                                                     FontSize="11.5" Padding="7,5"
+                                                     AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                                                     MinHeight="64" MaxHeight="120"
+                                                     TextChanged="ChatInstructionsBox_TextChanged" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- ============ STRUCTURED / BACKEND ============ -->
+                                <StackPanel x:Name="SettingsPanelStructured" Visibility="Collapsed">
+                                    <Border Style="{StaticResource SettingsCardStyle}">
+                                        <StackPanel>
+                                            <TextBlock Text="Structured decision backend" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,8"
+                                                       Text="Optional relevance filter that scores retrieved excerpts before they reach the answer model. Leave it Off to use unfiltered semantic retrieval; if scoring fails, chat falls back to unfiltered excerpts." />
+                                            <StackPanel x:Name="StructuredDecisionModelPanel" Margin="0,0,0,6" />
+                                            <TextBlock x:Name="StructuredDecisionStatusText" Style="{StaticResource SettingsHintStyle}" />
+                                        </StackPanel>
+                                    </Border>
+
                                     <Border Style="{StaticResource SettingsCardStyle}">
                                         <StackPanel>
                                             <TextBlock Text="Relevance filter threshold" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,8" />
@@ -3071,7 +3034,7 @@
                                                     <Button x:Name="SetChatDecisionThresholdReset" Grid.Column="2" Style="{StaticResource SliderResetButtonStyle}" Content="↺"
                                                             Margin="3,0,0,0" Tag="{Binding ElementName=SetChatDecisionThresholdSlider}" ToolTip="Reset to default (0.50)" Click="SliderReset_Click" />
                                                 </Grid>
-                                                <TextBlock Grid.Row="1" Text="When a decision model is selected above, an excerpt is kept only if the model's probability that it helps answer the question is at least this value (0.00–1.00). Lower values keep more excerpts; higher values are stricter." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
+                                                <TextBlock Grid.Row="1" Text="When a decision model is selected, an excerpt is kept only if the model's probability that it helps answer the question is at least this value (0.00–1.00). Lower values keep more excerpts; higher values are stricter." Style="{StaticResource SettingsHintStyle}" Margin="0,2,0,3" />
                                                 <Grid Grid.Row="2" Height="20">
                                                     <Slider x:Name="SetChatDecisionThresholdSlider" Style="{StaticResource ModernSliderStyle}" Tag="0.5"
                                                             Minimum="0" Maximum="1" TickFrequency="0.05" IsSnapToTickEnabled="True"
@@ -3090,17 +3053,9 @@
 
                                     <Border Style="{StaticResource SettingsCardStyle}" Margin="0">
                                         <StackPanel>
-                                            <TextBlock Text="Extra instructions" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
-                                            <TextBlock Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,6"
-                                                       Text="Optional instructions appended to the system prompt. Leave blank for the standard benchmarked prompt; the small-model preset fills this with strict citation and refusal rules." />
-                                            <TextBox x:Name="SetChatInstructionsBox"
-                                                     Background="#22242A" Foreground="{StaticResource TextPrimaryBrush}"
-                                                     BorderBrush="#3A3E46" BorderThickness="1"
-                                                     CaretBrush="{StaticResource TextPrimaryBrush}" SelectionBrush="#4E6C93"
-                                                     FontSize="11.5" Padding="7,5"
-                                                     AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
-                                                     MinHeight="64" MaxHeight="120"
-                                                     TextChanged="ChatInstructionsBox_TextChanged" />
+                                            <TextBlock Text="Backend retrieval" Style="{StaticResource SettingsCardTitleStyle}" Margin="0,0,0,4" />
+                                            <TextBlock x:Name="BackendSummaryText" Style="{StaticResource SettingsHintStyle}" Margin="0,0,0,8" />
+                                            <Button Style="{StaticResource LinkButtonStyle}" HorizontalAlignment="Left" Content="Open Models page →" Click="OpenModelsTab_Click" />
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
@@ -3263,6 +3218,48 @@
                                         Click="CloseSettingsPage_Click" />
                             </Grid>
                         </Border>
+
+                        <!-- Focused provider setup dialog -->
+                        <Grid x:Name="ProviderSetupOverlay"
+                              Grid.RowSpan="3" Grid.ColumnSpan="2"
+                              Background="#B0101114"
+                              Visibility="Collapsed"
+                              MouseLeftButtonDown="ProviderSetupOverlay_MouseLeftButtonDown">
+                            <Border Background="#262930"
+                                    BorderBrush="#454B57"
+                                    BorderThickness="1"
+                                    CornerRadius="10"
+                                    Padding="16,14"
+                                    MaxWidth="540"
+                                    MinWidth="420"
+                                    MaxHeight="610"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    MouseLeftButtonDown="ProviderSetupDialog_MouseLeftButtonDown">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="*" />
+                                    </Grid.RowDefinitions>
+                                    <Grid Grid.Row="0" Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock x:Name="ProviderSetupTitleText" Text="Connect provider" Foreground="{StaticResource TextPrimaryBrush}" FontSize="15" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="ProviderSetupSubtitleText" Foreground="{StaticResource TextMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,3,12,0" />
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}" VerticalAlignment="Top" ToolTip="Close" Click="CloseProviderSetupDialog_Click">
+                                            <TextBlock Text="✕" FontSize="11" />
+                                        </Button>
+                                    </Grid>
+                                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <StackPanel x:Name="ProviderSetupBodyPanel" />
+                                    </ScrollViewer>
+                                </Grid>
+                            </Border>
+                        </Grid>
                     </Grid>
                 </Border>
             </Grid>

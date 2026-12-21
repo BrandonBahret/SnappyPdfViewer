@@ -274,6 +274,11 @@ public sealed class ViewerState
     public AiProviderSettings Llm { get; set; } = new();
     public AiProviderSettings Embedding { get; set; } = new();
     public AiProviderSettings Decision { get; set; } = new();
+    public AiProviderSettings Fast { get; set; } = new();
+    // Provider registry connections (endpoint, encrypted key, visibility/custom model preferences).
+    public List<AiProviderConnection> ProviderConnections { get; set; } = new();
+    public bool ProviderConnectionsInitialized { get; set; }
+    public string FastModel { get; set; } = "";
     // Optional decision-model relevance filter. Kept outside ChatSettings so switching chat
     // models/presets does not silently disable the filter or reset the user's threshold.
     public bool DecisionModelEnabled { get; set; }
