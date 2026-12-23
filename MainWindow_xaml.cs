@@ -7,6 +7,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -98,6 +99,29 @@ public partial class MainWindow : Window
     private bool _savedSidebarBeforeFullscreen;
     private bool _isTogglingFullscreen;
 
+    // Embedded PDF video state.
+    private static readonly Brush EmbeddedVideoScrimBrush =
+        CreateFrozenSolidBrush(Color.FromArgb(0xCC, 0x10, 0x11, 0x14));
+    private CancellationTokenSource? _embeddedVideoScanCts;
+    private CancellationTokenSource? _inlineVideoOpenCts;
+    private EmbeddedVideoAnnotation? _inlineVideoAnnotation;
+    private string? _inlineVideoPdfPath;
+    private string? _inlineVideoExtractedPath;
+    private bool _inlineVideoError;
+    private bool _inlineVideoStatusCompact;
+    private Rect _inlineVideoLastRect = Rect.Empty;
+    private readonly TranslateTransform _inlinePlayerTranslate = new();
+    private readonly TranslateTransform _inlineStatusTranslate = new();
+    private bool _expandedVideoFromInline;
+    private bool _embeddedVideoFullscreen;
+
+    private static Brush CreateFrozenSolidBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
     private CancellationTokenSource? _searchCts;
     private CancellationTokenSource? _liveSearchDebounceCts;
     private List<SearchHit> _searchHits = new();
@@ -137,6 +161,11 @@ public partial class MainWindow : Window
     public MainWindow(string? initialFile = null)
     {
         InitializeComponent();
+
+        InlineVideoPlayer.SetInlineMode(true);
+        EmbeddedVideoPlayer.SetInlineMode(false);
+        InlineVideoPlayer.RenderTransform = _inlinePlayerTranslate;
+        InlineVideoStatus.RenderTransform = _inlineStatusTranslate;
 
         _filterSaveTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -224,11 +253,18 @@ public partial class MainWindow : Window
         PdfCanvas.CurrentPageChanged += OnCurrentPageChanged;
         PdfCanvas.ZoomChanged += OnZoomChanged;
         PdfCanvas.ScrollChanged += OnCanvasScrollChanged;
+        PdfCanvas.SizeChanged += (_, _) =>
+        {
+            UpdateInlineVideoLayout();
+            UpdateReadingAppearance();
+        };
+        PdfCanvas.ReadingAppearanceChanged += UpdateReadingAppearance;
         PdfCanvas.AutoScrollChanged += OnAutoScrollChanged;
         PdfCanvas.InternalLinkNavigationRequested += link => NavigatePdfToTarget(
             new PdfNavigationTarget(link.DestinationPageIndex, link.DestinationPoint), immediate: true);
         PdfCanvas.HistoryNavigationRequested += goBack => NavigatePdfHistory(goBack);
         PdfCanvas.TextSelected += (text, pageIndex) => AttachSelectedText(text, pageIndex, isMarkdown: false);
+        PdfCanvas.EmbeddedVideoActivated += OnEmbeddedVideoActivated;
 
         ThumbnailList.ItemsSource = _thumbnails;
         OutlineList.ItemsSource = _visibleOutlineEntries;
@@ -488,6 +524,9 @@ public partial class MainWindow : Window
 
         try
         {
+            CloseEmbeddedVideo(focusCanvas: false);
+            CancelEmbeddedVideoScan();
+            PdfCanvas.SetEmbeddedVideos(null);
             SaveCurrentFileProgress();
             CancelSearch();
             CancelChat();
@@ -752,6 +791,8 @@ public partial class MainWindow : Window
 
         try
         {
+            CloseEmbeddedVideo(focusCanvas: false);
+            CancelEmbeddedVideoScan();
             SaveCurrentFileProgress();
             CancelSearch();
             CancelChat();
@@ -822,6 +863,7 @@ public partial class MainWindow : Window
             SetChatPanelVisible(_recentFiles.State.ChatPanelVisible, save: false, focusInput: false);
 
             PdfCanvas.DocumentLoaded(startPage, startZoom, startRotation);
+            StartEmbeddedVideoScan(filePath);
             _pdfNavigationHistory.Reset(startPage);
 
             if (previous is null)
@@ -872,6 +914,615 @@ public partial class MainWindow : Window
             });
         }
     }
+
+    #region Embedded PDF video
+
+    private void StartEmbeddedVideoScan(string filePath)
+    {
+        CancelEmbeddedVideoScan();
+        var cts = new CancellationTokenSource();
+        _embeddedVideoScanCts = cts;
+        _ = LoadEmbeddedVideosAsync(filePath, cts);
+    }
+
+    private void CancelEmbeddedVideoScan()
+    {
+        if (_embeddedVideoScanCts is null) return;
+        var cts = _embeddedVideoScanCts;
+        _embeddedVideoScanCts = null;
+        try { cts.Cancel(); } catch { }
+        // LoadEmbeddedVideosAsync disposes its token source once its background scan returns.
+    }
+
+    private async Task LoadEmbeddedVideosAsync(string filePath, CancellationTokenSource cts)
+    {
+        try
+        {
+            var videos = await Task.Run(() => PdfEmbeddedVideoService.Scan(filePath), cts.Token);
+            if (cts.IsCancellationRequested || !ReferenceEquals(_embeddedVideoScanCts, cts)) return;
+            if (_isMarkdownOpen || !string.Equals(_engine.FilePath, filePath, StringComparison.OrdinalIgnoreCase))
+                return;
+            PdfCanvas.SetEmbeddedVideos(videos);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+            // Best-effort discovery: malformed annotation trees must not affect normal reading.
+        }
+        finally
+        {
+            if (ReferenceEquals(_embeddedVideoScanCts, cts)) _embeddedVideoScanCts = null;
+            cts.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Keeps embedded video playback aligned with the reader's active page filters: the
+    /// pixel-shader toning (Dark Reading Mode / Soft Paper) for the video frames, and the
+    /// Soft Paper focus band for the inline player area.
+    /// </summary>
+    private void UpdateReadingAppearance()
+    {
+        bool darkMode = PdfCanvas.InvertColors;
+        var darkFilter = PdfCanvas.DarkFilter;
+        var softPaper = PdfCanvas.SoftPaper;
+        InlineVideoPlayer.SetReadingAppearance(darkMode, darkFilter, softPaper);
+        EmbeddedVideoPlayer.SetReadingAppearance(darkMode, darkFilter, softPaper);
+        UpdateInlineFocusBandOverlay();
+    }
+
+    private void UpdateInlineFocusBandOverlay()
+    {
+        if (InlineFocusBandOverlay is null) return;
+        bool inlineVisible = InlineVideoLayer.Visibility == Visibility.Visible;
+        Brush? focusBrush = inlineVisible ? PdfCanvas.FocusOverlayBrush : null;
+        if (focusBrush is null || _inlineVideoLastRect.IsEmpty)
+        {
+            InlineFocusBandOverlay.Visibility = Visibility.Collapsed;
+            InlineFocusBandOverlay.Fill = null;
+            return;
+        }
+
+        InlineFocusBandOverlay.Fill = focusBrush;
+        InlineFocusBandOverlay.Clip = new RectangleGeometry(_inlineVideoLastRect);
+        InlineFocusBandOverlay.Visibility = Visibility.Visible;
+    }
+
+    private void OnEmbeddedVideoActivated(EmbeddedVideoAnnotation annotation)
+    {
+        if (_isMarkdownOpen || !_engine.IsOpen || string.IsNullOrEmpty(_engine.FilePath)) return;
+        if (EmbeddedVideoOverlay.Visibility == Visibility.Visible) return;
+        string pdfPath = _engine.FilePath;
+
+        CloseInlineVideo(focusCanvas: false);
+        StartInlineVideo(annotation, pdfPath);
+    }
+
+    private void StartInlineVideo(EmbeddedVideoAnnotation annotation, string pdfPath)
+    {
+        _inlineVideoAnnotation = annotation;
+        _inlineVideoPdfPath = pdfPath;
+        _inlineVideoExtractedPath = null;
+        _inlineVideoError = false;
+        _inlineVideoLastRect = Rect.Empty;
+
+        InlineVideoPlayer.Close();
+        InlineVideoPlayer.Visibility = Visibility.Collapsed;
+        InlineVideoStatus.Visibility = Visibility.Visible;
+        InlineVideoSpinner.Visibility = Visibility.Visible;
+        InlineVideoStatusTitle.Text = "Preparing video…";
+        InlineVideoStatusDetail.Text = "Extracting embedded video";
+        InlineVideoStatusDetail.ClearValue(ToolTipProperty);
+        InlineVideoStatusClose.Visibility = Visibility.Visible;
+        InlineVideoLayer.Visibility = Visibility.Visible;
+        StartInlineVideoSpinner();
+        UpdateInlineVideoLayout();
+        UpdateReadingAppearance();
+
+        var cts = new CancellationTokenSource();
+        _inlineVideoOpenCts = cts;
+        _ = ExtractInlineVideoAsync(pdfPath, annotation, cts);
+    }
+
+    private async Task ExtractInlineVideoAsync(string pdfPath, EmbeddedVideoAnnotation annotation, CancellationTokenSource cts)
+    {
+        try
+        {
+            string extractedPath = await Task.Run(
+                () => PdfEmbeddedVideoService.Extract(pdfPath, annotation, cts.Token),
+                cts.Token);
+
+            if (cts.IsCancellationRequested || !ReferenceEquals(_inlineVideoOpenCts, cts)) return;
+            if (!Equals(_inlineVideoAnnotation, annotation)) return;
+            if (_isMarkdownOpen || !string.Equals(_engine.FilePath, pdfPath, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _inlineVideoExtractedPath = extractedPath;
+            _inlineVideoError = false;
+            StopInlineVideoSpinner();
+            InlineVideoStatus.Visibility = Visibility.Collapsed;
+            InlineVideoPlayer.Visibility = Visibility.Visible;
+            UpdateInlineVideoLayout();
+            InlineVideoPlayer.Open(extractedPath);
+            if (InlineVideoLayer.Visibility == Visibility.Visible)
+                InlineVideoPlayer.Focus();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(_inlineVideoOpenCts, cts) &&
+                Equals(_inlineVideoAnnotation, annotation) &&
+                InlineVideoLayer.Visibility == Visibility.Visible)
+            {
+                ShowInlineVideoError(ex);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_inlineVideoOpenCts, cts)) _inlineVideoOpenCts = null;
+            cts.Dispose();
+        }
+    }
+
+    private void ShowInlineVideoError(Exception exception)
+    {
+        _inlineVideoError = true;
+        StopInlineVideoSpinner();
+        InlineVideoPlayer.Close();
+        InlineVideoPlayer.Visibility = Visibility.Collapsed;
+        InlineVideoStatus.Visibility = Visibility.Visible;
+        InlineVideoSpinner.Visibility = Visibility.Collapsed;
+        InlineVideoStatusTitle.Text = "Couldn't open embedded video";
+        InlineVideoStatusDetail.Text = string.IsNullOrWhiteSpace(exception.Message)
+            ? "This PDF's embedded video stream could not be extracted."
+            : exception.Message;
+        InlineVideoStatusDetail.ToolTip = exception.ToString();
+        InlineVideoStatusClose.Visibility = Visibility.Visible;
+        UpdateInlineVideoLayout();
+    }
+
+    private void UpdateInlineVideoLayout()
+    {
+        if (_inlineVideoAnnotation is null || InlineVideoLayer.Visibility != Visibility.Visible) return;
+        if (!PdfCanvas.TryGetEmbeddedVideoScreenRect(_inlineVideoAnnotation, out Rect rect)) return;
+
+        double left = rect.X;
+        double top = rect.Y;
+        double width = Math.Max(1.0, rect.Width);
+        double height = Math.Max(1.0, rect.Height);
+
+        if (Math.Abs(left - _inlineVideoLastRect.X) > 0.1 ||
+            Math.Abs(top - _inlineVideoLastRect.Y) > 0.1 ||
+            Math.Abs(width - _inlineVideoLastRect.Width) > 0.1 ||
+            Math.Abs(height - _inlineVideoLastRect.Height) > 0.1)
+        {
+            _inlineVideoLastRect = new Rect(left, top, width, height);
+            // Translate instead of Canvas.Left/Top so scrolling only updates a render
+            // transform rather than forcing a layout pass for the video every frame.
+            _inlinePlayerTranslate.X = left;
+            _inlinePlayerTranslate.Y = top;
+            InlineVideoPlayer.Width = width;
+            InlineVideoPlayer.Height = height;
+            _inlineStatusTranslate.X = left;
+            _inlineStatusTranslate.Y = top;
+            InlineVideoStatus.Width = width;
+            InlineVideoStatus.Height = height;
+
+            bool compact = width < 360 || height < 96;
+            if (_inlineVideoStatusCompact != compact)
+            {
+                _inlineVideoStatusCompact = compact;
+                InlineVideoStatusDetail.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+                InlineVideoStatusContent.Margin = compact ? new Thickness(6, 4, 6, 4) : new Thickness(10, 8, 10, 8);
+                InlineVideoStatusTitle.FontSize = compact ? 11.5 : 12.5;
+            }
+            UpdateInlineFocusBandOverlay();
+        }
+
+        // Pause when the video scrolls completely out of view so audio doesn't keep
+        // playing from an off-screen page region.
+        if (!_inlineVideoError && InlineVideoPlayer.IsMediaLoaded && InlineVideoPlayer.IsPlaying)
+        {
+            var viewport = new Rect(0, 0, PdfCanvas.ActualWidth, PdfCanvas.ActualHeight);
+            if (!rect.IntersectsWith(viewport))
+                InlineVideoPlayer.Pause();
+        }
+    }
+
+    private void OpenExpandedVideo(bool fullscreen)
+    {
+        if (_inlineVideoAnnotation is null || _inlineVideoExtractedPath is null) return;
+        if (EmbeddedVideoOverlay.Visibility == Visibility.Visible) return;
+
+        double ratio = InlineVideoPlayer.PositionRatio;
+        bool wasPlaying = InlineVideoPlayer.IsPlaying;
+        bool hadMedia = InlineVideoPlayer.IsMediaLoaded;
+        var annotation = _inlineVideoAnnotation;
+        string extractedPath = _inlineVideoExtractedPath;
+
+        InlineVideoPlayer.Close();
+        InlineVideoPlayer.Visibility = Visibility.Collapsed;
+        InlineVideoLayer.Visibility = Visibility.Collapsed;
+        UpdateInlineFocusBandOverlay();
+
+        _expandedVideoFromInline = true;
+        ShowExpandedVideoModal(annotation, extractedPath, ratio, autoPlay: hadMedia ? wasPlaying : true, fullscreen);
+    }
+
+    private void ShowExpandedVideoModal(EmbeddedVideoAnnotation annotation, string extractedPath, double startRatio, bool autoPlay, bool fullscreen)
+    {
+        _embeddedVideoFullscreen = false;
+        EmbeddedVideoHeader.Visibility = Visibility.Visible;
+        EmbeddedVideoModal.Margin = new Thickness(28, 22, 28, 22);
+        EmbeddedVideoOverlay.Background = EmbeddedVideoScrimBrush;
+        EmbeddedVideoTitleText.Text = string.IsNullOrWhiteSpace(annotation.DisplayName)
+            ? "Embedded video"
+            : annotation.DisplayName;
+        EmbeddedVideoSubtitleText.Text = $"Embedded in PDF · Page {annotation.PageIndex + 1}";
+        StopEmbeddedVideoSpinner();
+        EmbeddedVideoStatusPanel.Visibility = Visibility.Collapsed;
+        EmbeddedVideoPlayer.Close();
+        EmbeddedVideoPlayer.SetInlineMode(false);
+        EmbeddedVideoPlayer.Visibility = Visibility.Visible;
+        EmbeddedVideoOverlay.Visibility = Visibility.Visible;
+        EmbeddedVideoPlayer.UpdateLayout();
+        EmbeddedVideoPlayer.Open(extractedPath, startRatio, autoPlay);
+        if (fullscreen) SetEmbeddedVideoFullscreen(true);
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (EmbeddedVideoOverlay.Visibility == Visibility.Visible)
+                EmbeddedVideoOverlay.Focus();
+        });
+    }
+
+    private void SetEmbeddedVideoFullscreen(bool fullscreen)
+    {
+        if (_embeddedVideoFullscreen == fullscreen) return;
+        _embeddedVideoFullscreen = fullscreen;
+        EmbeddedVideoPlayer.SetFullscreen(fullscreen);
+        if (fullscreen)
+        {
+            EmbeddedVideoHeader.Visibility = Visibility.Collapsed;
+            EmbeddedVideoModal.Margin = new Thickness(0);
+            EmbeddedVideoOverlay.Background = Brushes.Black;
+        }
+        else
+        {
+            EmbeddedVideoHeader.Visibility = Visibility.Visible;
+            EmbeddedVideoModal.Margin = new Thickness(28, 22, 28, 22);
+            EmbeddedVideoOverlay.Background = EmbeddedVideoScrimBrush;
+        }
+    }
+
+    private void CloseExpandedVideo(bool restoreInline, bool focusCanvas)
+    {
+        double ratio = EmbeddedVideoPlayer.PositionRatio;
+        bool wasPlaying = EmbeddedVideoPlayer.IsPlaying;
+        bool hadMedia = EmbeddedVideoPlayer.IsMediaLoaded;
+
+        if (_embeddedVideoFullscreen)
+        {
+            _embeddedVideoFullscreen = false;
+            EmbeddedVideoPlayer.SetFullscreen(false);
+        }
+        EmbeddedVideoHeader.Visibility = Visibility.Visible;
+        EmbeddedVideoModal.Margin = new Thickness(28, 22, 28, 22);
+        EmbeddedVideoOverlay.Background = EmbeddedVideoScrimBrush;
+        EmbeddedVideoPlayer.Close();
+        EmbeddedVideoPlayer.Visibility = Visibility.Collapsed;
+        EmbeddedVideoStatusPanel.Visibility = Visibility.Collapsed;
+        EmbeddedVideoOverlay.Visibility = Visibility.Collapsed;
+
+        bool restore = restoreInline &&
+                       _expandedVideoFromInline &&
+                       _inlineVideoAnnotation is not null &&
+                       _inlineVideoExtractedPath is not null &&
+                       !_isMarkdownOpen &&
+                       _engine.IsOpen &&
+                       string.Equals(_engine.FilePath, _inlineVideoPdfPath, StringComparison.OrdinalIgnoreCase);
+        _expandedVideoFromInline = false;
+
+        if (restore)
+        {
+            RestoreInlineVideo(ratio, hadMedia && wasPlaying);
+        }
+        else if (focusCanvas && !_isMarkdownOpen && _engine.IsOpen)
+        {
+            PdfCanvas.Focus();
+        }
+    }
+
+    private void RestoreInlineVideo(double ratio, bool autoPlay)
+    {
+        if (_inlineVideoAnnotation is null || _inlineVideoExtractedPath is null) return;
+        _inlineVideoLastRect = Rect.Empty;
+        InlineVideoStatus.Visibility = Visibility.Collapsed;
+        InlineVideoPlayer.Visibility = Visibility.Visible;
+        InlineVideoLayer.Visibility = Visibility.Visible;
+        UpdateInlineVideoLayout();
+        UpdateReadingAppearance();
+        InlineVideoPlayer.Open(_inlineVideoExtractedPath, ratio, autoPlay);
+        InlineVideoPlayer.Focus();
+    }
+
+    private void CloseInlineVideo(bool focusCanvas = true)
+    {
+        if (_inlineVideoOpenCts is not null)
+        {
+            var cts = _inlineVideoOpenCts;
+            _inlineVideoOpenCts = null;
+            try { cts.Cancel(); } catch { }
+            // ExtractInlineVideoAsync disposes its token source when extraction finishes.
+        }
+
+        StopInlineVideoSpinner();
+        InlineVideoPlayer.Close();
+        InlineVideoPlayer.Visibility = Visibility.Collapsed;
+        InlineVideoStatus.Visibility = Visibility.Collapsed;
+        InlineVideoLayer.Visibility = Visibility.Collapsed;
+        UpdateInlineFocusBandOverlay();
+        _inlineVideoAnnotation = null;
+        _inlineVideoPdfPath = null;
+        _inlineVideoExtractedPath = null;
+        _inlineVideoError = false;
+        _inlineVideoLastRect = Rect.Empty;
+
+        if (focusCanvas && !_isMarkdownOpen && _engine.IsOpen)
+            PdfCanvas.Focus();
+    }
+
+    private void CloseEmbeddedVideo(bool focusCanvas = true)
+    {
+        CloseExpandedVideo(restoreInline: false, focusCanvas: false);
+        CloseInlineVideo(focusCanvas: false);
+        if (focusCanvas && !_isMarkdownOpen && _engine.IsOpen)
+            PdfCanvas.Focus();
+    }
+
+    private void StartInlineVideoSpinner()
+    {
+        var animation = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(0.9))
+        {
+            RepeatBehavior = RepeatBehavior.Forever
+        };
+        InlineVideoSpinnerRotate.BeginAnimation(RotateTransform.AngleProperty, animation);
+    }
+
+    private void StopInlineVideoSpinner()
+    {
+        InlineVideoSpinnerRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+        InlineVideoSpinnerRotate.Angle = 0;
+    }
+
+    private void StartEmbeddedVideoSpinner()
+    {
+        var animation = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(0.9))
+        {
+            RepeatBehavior = RepeatBehavior.Forever
+        };
+        EmbeddedVideoSpinnerRotate.BeginAnimation(RotateTransform.AngleProperty, animation);
+    }
+
+    private void StopEmbeddedVideoSpinner()
+    {
+        EmbeddedVideoSpinnerRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+        EmbeddedVideoSpinnerRotate.Angle = 0;
+    }
+
+    private void CloseInlineVideo_Click(object sender, RoutedEventArgs e) =>
+        CloseInlineVideo();
+
+    private void InlineVideoPlayer_ExpandRequested(object? sender, EventArgs e) =>
+        OpenExpandedVideo(fullscreen: false);
+
+    private void InlineVideoPlayer_FullscreenRequested(object? sender, EventArgs e) =>
+        OpenExpandedVideo(fullscreen: true);
+
+    private void InlineVideoPlayer_CloseRequested(object? sender, EventArgs e) =>
+        CloseInlineVideo();
+
+    private void CloseEmbeddedVideo_Click(object sender, RoutedEventArgs e) =>
+        CloseExpandedVideo(restoreInline: true, focusCanvas: true);
+
+    private void EmbeddedVideoOverlay_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        CloseExpandedVideo(restoreInline: true, focusCanvas: true);
+        e.Handled = true;
+    }
+
+    private void EmbeddedVideoModal_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        // Keep clicks inside the card from closing the modal; child controls still see them first.
+        e.Handled = true;
+    }
+
+    private void EmbeddedVideoPlayer_FullscreenRequested(object? sender, EventArgs e)
+    {
+        if (EmbeddedVideoOverlay.Visibility != Visibility.Visible) return;
+        if (!EmbeddedVideoPlayer.IsMediaLoaded && !_embeddedVideoFullscreen) return;
+        SetEmbeddedVideoFullscreen(!_embeddedVideoFullscreen);
+    }
+
+    private void HandleInlineVideoKeyDown(KeyEventArgs e)
+    {
+        var mods = Keyboard.Modifiers;
+        if ((mods == ModifierKeys.Alt && e.Key == Key.F4) ||
+            (e.Key == Key.System && e.SystemKey == Key.F4))
+        {
+            return;
+        }
+        if ((mods & (ModifierKeys.Control | ModifierKeys.Alt)) != 0)
+        {
+            return;
+        }
+        if (Keyboard.FocusedElement is Button && e.Key is Key.Enter or Key.Space)
+        {
+            return;
+        }
+
+        switch (e.Key)
+        {
+            case Key.Escape:
+                if (InlineVideoPlayer.DismissSpeedMenu())
+                {
+                    e.Handled = true;
+                    break;
+                }
+                CloseInlineVideo();
+                e.Handled = true;
+                break;
+            case Key.F:
+            case Key.F11:
+                if (e.IsRepeat)
+                {
+                    e.Handled = true;
+                    break;
+                }
+                if (InlineVideoPlayer.IsMediaLoaded)
+                    OpenExpandedVideo(fullscreen: true);
+                e.Handled = true;
+                break;
+            case Key.Space:
+            case Key.K:
+                if (e.IsRepeat)
+                {
+                    e.Handled = true;
+                    break;
+                }
+                if (mods == ModifierKeys.None)
+                    InlineVideoPlayer.TogglePlayPause();
+                e.Handled = true;
+                break;
+            case Key.Left:
+                InlineVideoPlayer.SeekBy(TimeSpan.FromSeconds(-10));
+                e.Handled = true;
+                break;
+            case Key.Right:
+                InlineVideoPlayer.SeekBy(TimeSpan.FromSeconds(10));
+                e.Handled = true;
+                break;
+            case Key.Up:
+                InlineVideoPlayer.AdjustVolume(0.05);
+                e.Handled = true;
+                break;
+            case Key.Down:
+                InlineVideoPlayer.AdjustVolume(-0.05);
+                e.Handled = true;
+                break;
+            case Key.M:
+                InlineVideoPlayer.ToggleMute();
+                e.Handled = true;
+                break;
+            case Key.Home:
+                InlineVideoPlayer.SeekToStart();
+                e.Handled = true;
+                break;
+            case Key.End:
+                InlineVideoPlayer.SeekToEnd();
+                e.Handled = true;
+                break;
+            case Key.Tab:
+                break;
+            default:
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void HandleEmbeddedVideoKeyDown(KeyEventArgs e)
+    {
+        var mods = Keyboard.Modifiers;
+        if ((mods == ModifierKeys.Alt && e.Key == Key.F4) ||
+            (e.Key == Key.System && e.SystemKey == Key.F4))
+        {
+            return;
+        }
+        if (Keyboard.FocusedElement is Button && e.Key is Key.Enter or Key.Space)
+        {
+            return;
+        }
+
+        switch (e.Key)
+        {
+            case Key.Escape:
+                if (EmbeddedVideoPlayer.DismissSpeedMenu())
+                {
+                    e.Handled = true;
+                    break;
+                }
+                if (_embeddedVideoFullscreen)
+                {
+                    SetEmbeddedVideoFullscreen(false);
+                }
+                else
+                {
+                    CloseExpandedVideo(restoreInline: true, focusCanvas: true);
+                }
+                e.Handled = true;
+                break;
+            case Key.F:
+            case Key.F11:
+                if (e.IsRepeat)
+                {
+                    e.Handled = true;
+                    break;
+                }
+                if (EmbeddedVideoPlayer.IsMediaLoaded)
+                    SetEmbeddedVideoFullscreen(!_embeddedVideoFullscreen);
+                e.Handled = true;
+                break;
+            case Key.Space:
+            case Key.K:
+                if (e.IsRepeat)
+                {
+                    e.Handled = true;
+                    break;
+                }
+                if (mods == ModifierKeys.None)
+                    EmbeddedVideoPlayer.TogglePlayPause();
+                e.Handled = true;
+                break;
+            case Key.Left:
+                EmbeddedVideoPlayer.SeekBy(TimeSpan.FromSeconds(-10));
+                e.Handled = true;
+                break;
+            case Key.Right:
+                EmbeddedVideoPlayer.SeekBy(TimeSpan.FromSeconds(10));
+                e.Handled = true;
+                break;
+            case Key.Up:
+                EmbeddedVideoPlayer.AdjustVolume(0.05);
+                e.Handled = true;
+                break;
+            case Key.Down:
+                EmbeddedVideoPlayer.AdjustVolume(-0.05);
+                e.Handled = true;
+                break;
+            case Key.M:
+                EmbeddedVideoPlayer.ToggleMute();
+                e.Handled = true;
+                break;
+            case Key.Home:
+                EmbeddedVideoPlayer.SeekToStart();
+                e.Handled = true;
+                break;
+            case Key.End:
+                EmbeddedVideoPlayer.SeekToEnd();
+                e.Handled = true;
+                break;
+            case Key.Tab:
+                break;
+            default:
+                e.Handled = true;
+                break;
+        }
+    }
+
+    #endregion
 
     private void ApplyDefaultZoom(string mode)
     {
@@ -966,6 +1617,7 @@ public partial class MainWindow : Window
     private void OnZoomChanged(double zoom)
     {
         ZoomPercentText.Text = $"{(int)Math.Round(zoom * 100)}%";
+        UpdateInlineVideoLayout();
     }
 
     private void OnAutoScrollChanged(bool active)
@@ -1009,6 +1661,7 @@ public partial class MainWindow : Window
         }
 
         _suppressScrollEvents = false;
+        UpdateInlineVideoLayout();
     }
 
     private void OnCachePageRendered(PageCacheKey key, BitmapSource bitmap)
@@ -4453,6 +5106,17 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (EmbeddedVideoOverlay.Visibility == Visibility.Visible)
+        {
+            HandleEmbeddedVideoKeyDown(e);
+            return;
+        }
+        if (InlineVideoLayer.Visibility == Visibility.Visible && InlineVideoPlayer.IsKeyboardFocusWithin)
+        {
+            HandleInlineVideoKeyDown(e);
+            if (e.Handled) return;
+        }
+
         // A focused editable box owns single-key input. Read-only text boxes (the selectable chat
         // transcript) still consume Ctrl+C / Ctrl+A, but Esc and reader shortcuts stay with the window.
         bool focusedInTextBox = Keyboard.FocusedElement is TextBox;
@@ -4513,6 +5177,11 @@ public partial class MainWindow : Window
             else if (PdfCanvas.IsAutoScrolling)
             {
                 PdfCanvas.SetAutoScroll(false);
+                e.Handled = true;
+            }
+            else if (InlineVideoLayer.Visibility == Visibility.Visible)
+            {
+                CloseInlineVideo();
                 e.Handled = true;
             }
             else if (_isFullscreen)
@@ -4694,6 +5363,8 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        CloseEmbeddedVideo(focusCanvas: false);
+        CancelEmbeddedVideoScan();
         _filterSaveTimer.Stop();
         _thumbnailRefreshTimer.Stop();
         SaveCurrentFileProgress();

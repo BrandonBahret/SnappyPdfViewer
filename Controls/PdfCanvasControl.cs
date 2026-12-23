@@ -42,6 +42,14 @@ public sealed class PdfCanvasControl : FrameworkElement
     private static readonly Brush SearchHighlightBrush = CreateFrozenBrush(Color.FromArgb(105, 255, 190, 40));
     private static readonly Brush LinkHoverBrush = CreateFrozenBrush(Color.FromArgb(58, 76, 145, 226));
     private static readonly Pen LinkHoverPen = CreateFrozenPen(Color.FromArgb(170, 76, 145, 226), 1.0);
+    private static readonly Brush VideoBadgeBrush = CreateFrozenBrush(Color.FromArgb(210, 24, 27, 32));
+    private static readonly Brush VideoBadgeHoverBrush = CreateFrozenBrush(Color.FromRgb(154, 180, 214));
+    private static readonly Brush VideoBadgeIconBrush = CreateFrozenBrush(Color.FromRgb(232, 234, 238));
+    private static readonly Brush VideoBadgeHoverIconBrush = CreateFrozenBrush(Color.FromRgb(24, 27, 32));
+    private static readonly Pen VideoBadgeRingPen = CreateFrozenPen(Color.FromArgb(120, 255, 255, 255), 1.2);
+    private static readonly Pen VideoHoverBorderPen = CreateFrozenPen(Color.FromArgb(230, 154, 180, 214), 1.6);
+    private static readonly Brush VideoHoverTintBrush = CreateFrozenBrush(Color.FromArgb(22, 154, 180, 214));
+    private static readonly Brush VideoChipBrush = CreateFrozenBrush(Color.FromArgb(232, 21, 23, 27));
     private Pen? _activePageOutlinePen = CreateFrozenPen(Color.FromArgb(140, 79, 140, 255), 1.5);
     private bool _smoothScrolling = true;
     private bool _showPageShadow = true;
@@ -115,6 +123,9 @@ public sealed class PdfCanvasControl : FrameworkElement
     private readonly record struct TextLine(int FirstIndex, int LastIndex, Rect Bounds);
     private InternalPageLink? _hoveredInternalLink;
     private int _hoveredLinkPage = -1;
+    private readonly Dictionary<int, List<EmbeddedVideoAnnotation>> _embeddedVideosByPage = new();
+    private EmbeddedVideoAnnotation? _hoveredEmbeddedVideo;
+    private int _hoveredVideoPage = -1;
     private Point _lastMousePosition;
     private bool _mouseInside;
 
@@ -157,6 +168,7 @@ public sealed class PdfCanvasControl : FrameworkElement
     public event Action? FitModeInvalidated;
     public event Action<bool>? AutoScrollChanged;
     public event Action<InternalPageLink>? InternalLinkNavigationRequested;
+    public event Action<EmbeddedVideoAnnotation>? EmbeddedVideoActivated;
     public event Action<bool>? HistoryNavigationRequested; // true = back, false = forward
     public event Action<string, int>? TextSelected; // selected text, page index
 
@@ -166,6 +178,18 @@ public sealed class PdfCanvasControl : FrameworkElement
     public DarkFilterSettings DarkFilter => _darkFilter;
     public SoftPaperSettings SoftPaper => _softPaper;
     public bool SoftPaperActive => _softPaper.Enabled && !_invertColors;
+
+    /// <summary>
+    /// Raised when the active reading filter (dark mode, dark filter sliders, or Soft Paper)
+    /// changes, so sibling overlays can mirror the page treatment.
+    /// </summary>
+    public event Action? ReadingAppearanceChanged;
+
+    /// <summary>
+    /// The current focus-band overlay brush for the viewport, or null when the band is off.
+    /// Shared with overlays positioned above the canvas (such as inline embedded video).
+    /// </summary>
+    public Brush? FocusOverlayBrush => GetFocusOverlayBrush(ActualHeight, GetDpiScale());
     public bool SmoothScrolling => _smoothScrolling;
     public bool VSyncEnabled => _vsyncEnabled;
     public bool ShowPageShadow => _showPageShadow;
@@ -283,6 +307,9 @@ public sealed class PdfCanvasControl : FrameworkElement
         _searchHighlightRects = Array.Empty<Rect>();
         _hoveredInternalLink = null;
         _hoveredLinkPage = -1;
+        _embeddedVideosByPage.Clear();
+        _hoveredEmbeddedVideo = null;
+        _hoveredVideoPage = -1;
         UpdateStyleSignatures();
         _lastRenderMs = 0;
         _averageRenderMs = 0;
@@ -316,8 +343,39 @@ public sealed class PdfCanvasControl : FrameworkElement
         _velocityX = 0;
         _velocityY = 0;
         _currentPageIndex = 0;
+        _hoveredInternalLink = null;
+        _hoveredLinkPage = -1;
+        _embeddedVideosByPage.Clear();
+        _hoveredEmbeddedVideo = null;
+        _hoveredVideoPage = -1;
         InvalidateVisual();
         NotifyScrollChanged();
+    }
+
+    /// <summary>
+    /// Publishes the embedded-video annotations found in the open document. Rectangles are
+    /// normalized to top-left page coordinates and rotate with the canvas like other overlays.
+    /// </summary>
+    public void SetEmbeddedVideos(IReadOnlyList<EmbeddedVideoAnnotation>? videos)
+    {
+        _embeddedVideosByPage.Clear();
+        if (videos is { Count: > 0 })
+        {
+            foreach (var video in videos)
+            {
+                if (video.NormalizedRect.Width <= 0.001 || video.NormalizedRect.Height <= 0.001) continue;
+                if (!_embeddedVideosByPage.TryGetValue(video.PageIndex, out var pageVideos))
+                {
+                    pageVideos = new List<EmbeddedVideoAnnotation>();
+                    _embeddedVideosByPage[video.PageIndex] = pageVideos;
+                }
+                pageVideos.Add(video);
+            }
+        }
+        _hoveredEmbeddedVideo = null;
+        _hoveredVideoPage = -1;
+        InvalidateVisual();
+        if (_mouseInside) UpdateHoverState(_lastMousePosition);
     }
 
     public void SetScrollPosition(double x, double y, bool immediate = true)
@@ -568,6 +626,7 @@ public sealed class PdfCanvasControl : FrameworkElement
         _renderDebounceTimer.Stop();
         ScheduleVisibleRenders();
         InvalidateVisual();
+        ReadingAppearanceChanged?.Invoke();
     }
 
     /// <summary>
@@ -591,6 +650,7 @@ public sealed class PdfCanvasControl : FrameworkElement
             ScheduleVisibleRenders();
         }
         InvalidateVisual();
+        ReadingAppearanceChanged?.Invoke();
     }
 
     /// <summary>
@@ -748,6 +808,7 @@ public sealed class PdfCanvasControl : FrameworkElement
         if (newSignature == previousSignature) return;
 
         UpdateStyleSignatures();
+        ReadingAppearanceChanged?.Invoke();
         if (!_invertColors) return;
 
         // Dark-filter changes do not need the zoom raster debounce: the raw page rasters are
@@ -958,6 +1019,15 @@ public sealed class PdfCanvasControl : FrameworkElement
         InvalidateVisual();
     }
 
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        _focusOverlayBrush = null;
+        _focusOverlayAmount = -1.0;
+        ReadingAppearanceChanged?.Invoke();
+        InvalidateVisual();
+    }
+
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
         base.OnMouseWheel(e);
@@ -1023,6 +1093,18 @@ public sealed class PdfCanvasControl : FrameworkElement
             if (_engine is not null && _engine.IsOpen)
             {
                 BeginPan(e.GetPosition(this), e.ChangedButton);
+                e.Handled = true;
+                return;
+            }
+        }
+
+        if (e.ChangedButton == MouseButton.Left && _engine is not null && _engine.IsOpen && _embeddedVideosByPage.Count > 0)
+        {
+            Point videoPoint = e.GetPosition(this);
+            if (TryHitTestEmbeddedVideo(videoPoint, out _, out EmbeddedVideoAnnotation? video) && video is not null)
+            {
+                ClearSelection();
+                EmbeddedVideoActivated?.Invoke(video);
                 e.Handled = true;
                 return;
             }
@@ -1108,14 +1190,28 @@ public sealed class PdfCanvasControl : FrameworkElement
     {
         if (_spaceHeld || _isPanning || _engine is null || !_engine.IsOpen) return;
 
-        bool overLink = TryHitTestInternalLink(current, out _, out int page, out InternalPageLink? link);
+        bool overVideo = TryHitTestEmbeddedVideo(current, out int videoPage, out EmbeddedVideoAnnotation? video);
+        if (_hoveredVideoPage != (overVideo ? videoPage : -1) || !Equals(_hoveredEmbeddedVideo, video))
+        {
+            _hoveredVideoPage = overVideo ? videoPage : -1;
+            _hoveredEmbeddedVideo = overVideo ? video : null;
+            InvalidateVisual();
+        }
+
+        bool overLink = false;
+        int page = -1;
+        InternalPageLink? link = null;
+        if (!overVideo)
+        {
+            overLink = TryHitTestInternalLink(current, out _, out page, out link);
+        }
         if (_hoveredLinkPage != (overLink ? page : -1) || _hoveredInternalLink != link)
         {
             _hoveredLinkPage = overLink ? page : -1;
             _hoveredInternalLink = overLink ? link : null;
             InvalidateVisual();
         }
-        Cursor targetCursor = overLink ? Cursors.Hand : TryHitTestChar(current, out _, out _) ? Cursors.IBeam : Cursors.Arrow;
+        Cursor targetCursor = (overVideo || overLink) ? Cursors.Hand : TryHitTestChar(current, out _, out _) ? Cursors.IBeam : Cursors.Arrow;
         if (!ReferenceEquals(Cursor, targetCursor)) Cursor = targetCursor;
     }
 
@@ -1123,9 +1219,12 @@ public sealed class PdfCanvasControl : FrameworkElement
     {
         base.OnMouseLeave(e);
         _mouseInside = false;
-        if (_hoveredInternalLink is null) return;
+        bool hadHover = _hoveredInternalLink is not null || _hoveredEmbeddedVideo is not null;
         _hoveredInternalLink = null;
         _hoveredLinkPage = -1;
+        _hoveredEmbeddedVideo = null;
+        _hoveredVideoPage = -1;
+        if (!hadHover) return;
         Cursor = Cursors.Arrow;
         InvalidateVisual();
     }
@@ -1276,6 +1375,48 @@ public sealed class PdfCanvasControl : FrameworkElement
                 {
                     pageIndex = p;
                     charIndex = i;
+                    return true;
+                }
+            }
+            return false;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Returns the current viewport-space rectangle of an embedded video annotation so an
+    /// inline player can be positioned directly over the page region.
+    /// </summary>
+    public bool TryGetEmbeddedVideoScreenRect(EmbeddedVideoAnnotation video, out Rect rect)
+    {
+        rect = Rect.Empty;
+        if (_engine is null || !_engine.IsOpen || _pageTops.Length == 0) return false;
+        if (video.PageIndex < 0 || video.PageIndex >= _pageTops.Length) return false;
+        var pageRect = GetPageScreenRect(video.PageIndex);
+        rect = ToScreenRect(pageRect, video.NormalizedRect);
+        return true;
+    }
+
+    private bool TryHitTestEmbeddedVideo(Point pt, out int pageIndex, out EmbeddedVideoAnnotation? video)
+    {
+        pageIndex = -1;
+        video = null;
+        if (_engine is null || !_engine.IsOpen || _embeddedVideosByPage.Count == 0 || _pageTops.Length == 0)
+            return false;
+
+        var (first, last) = GetVisiblePageRange();
+        for (int p = first; p <= last; p++)
+        {
+            if (!_embeddedVideosByPage.TryGetValue(p, out var pageVideos)) continue;
+            var pageRect = GetPageScreenRect(p);
+            if (!pageRect.Contains(pt)) continue;
+
+            foreach (var candidate in pageVideos)
+            {
+                if (ToScreenRect(pageRect, candidate.NormalizedRect).Contains(pt))
+                {
+                    pageIndex = p;
+                    video = candidate;
                     return true;
                 }
             }
@@ -1592,6 +1733,12 @@ public sealed class PdfCanvasControl : FrameworkElement
                     dc.DrawRectangle(SearchHighlightBrush, null, ToScreenRect(pageRect, normalizedRect));
             }
 
+            if (_embeddedVideosByPage.TryGetValue(p, out var pageVideos))
+            {
+                foreach (var video in pageVideos)
+                    DrawEmbeddedVideoOverlay(dc, pageRect, p, video);
+            }
+
             if (_showActiveOutline && _activePageOutlinePen is not null && p == _currentPageIndex && _pageTops.Length > 1)
             {
                 dc.DrawRectangle(null, _activePageOutlinePen, pageRect);
@@ -1604,6 +1751,81 @@ public sealed class PdfCanvasControl : FrameworkElement
         }
 
         RecordRenderSample(renderStart, Math.Max(0, last - first + 1));
+    }
+
+    private void DrawEmbeddedVideoOverlay(DrawingContext dc, Rect pageRect, int pageIndex, EmbeddedVideoAnnotation video)
+    {
+        Rect rect = ToScreenRect(pageRect, video.NormalizedRect);
+        if (rect.Width < 8 || rect.Height < 8) return;
+
+        bool hovered = pageIndex == _hoveredVideoPage && Equals(_hoveredEmbeddedVideo, video);
+        double radius = Math.Min(8.0, Math.Min(rect.Width, rect.Height) * 0.08);
+        if (hovered)
+        {
+            dc.DrawRoundedRectangle(VideoHoverTintBrush, VideoHoverBorderPen, rect, radius, radius);
+        }
+
+        double diameter = Math.Min(Math.Min(rect.Width, rect.Height) * 0.34, 68.0);
+        diameter = Math.Max(30.0, diameter);
+        diameter = Math.Min(diameter, Math.Max(16.0, Math.Min(rect.Width, rect.Height) - 6.0));
+
+        double cx = rect.X + rect.Width * 0.5;
+        double cy = rect.Y + rect.Height * 0.5;
+        var center = new Point(cx, cy);
+        dc.DrawEllipse(
+            hovered ? VideoBadgeHoverBrush : VideoBadgeBrush,
+            hovered ? null : VideoBadgeRingPen,
+            center,
+            diameter * 0.5,
+            diameter * 0.5);
+
+        double triWidth = diameter * 0.34;
+        double triHeight = diameter * 0.40;
+        double triLeft = cx - diameter * 0.15;
+        var triangle = new StreamGeometry();
+        using (var ctx = triangle.Open())
+        {
+            ctx.BeginFigure(new Point(triLeft, cy - triHeight * 0.5), isFilled: true, isClosed: true);
+            ctx.LineTo(new Point(triLeft + triWidth, cy), isStroked: true, isSmoothJoin: false);
+            ctx.LineTo(new Point(triLeft, cy + triHeight * 0.5), isStroked: true, isSmoothJoin: false);
+        }
+        triangle.Freeze();
+        dc.DrawGeometry(hovered ? VideoBadgeHoverIconBrush : VideoBadgeIconBrush, null, triangle);
+
+        if (hovered && !string.IsNullOrWhiteSpace(video.DisplayName))
+        {
+            DrawEmbeddedVideoChip(dc, rect, video.DisplayName);
+        }
+    }
+
+    private void DrawEmbeddedVideoChip(DrawingContext dc, Rect videoRect, string label)
+    {
+        double maxTextWidth = Math.Max(48.0, Math.Min(260.0, videoRect.Width - 28.0));
+        var text = new FormattedText(
+            label,
+            System.Globalization.CultureInfo.CurrentUICulture,
+            FlowDirection.LeftToRight,
+            new Typeface("Segoe UI"),
+            11.5,
+            VideoBadgeIconBrush,
+            VisualTreeHelper.GetDpi(this).PixelsPerDip)
+        {
+            MaxTextWidth = maxTextWidth,
+            MaxTextHeight = 24,
+            Trimming = TextTrimming.CharacterEllipsis,
+            TextAlignment = TextAlignment.Left
+        };
+
+        const double padX = 9.0;
+        const double padY = 5.0;
+        double width = Math.Min(maxTextWidth, text.WidthIncludingTrailingWhitespace) + padX * 2;
+        double height = text.Height + padY * 2;
+        double x = videoRect.X + 10;
+        double y = videoRect.Bottom - height - 10;
+        if (y < videoRect.Top + 6) y = videoRect.Top + 6;
+        var chip = new Rect(x, y, width, height);
+        dc.DrawRoundedRectangle(VideoChipBrush, null, chip, 5, 5);
+        dc.DrawText(text, new Point(chip.X + padX, chip.Y + padY - 0.5));
     }
 
     private void RecordRenderSample(long startTicks, int pagesDrawn)

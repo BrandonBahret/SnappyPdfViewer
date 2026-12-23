@@ -17,6 +17,7 @@ A fast, lightweight Windows reader for **PDFs and Markdown**: silky-smooth on la
 - **Silky-smooth on big documents**: a virtualized canvas draws only what's on screen, with memory kept in check. No browser, no stutter.
 - **Chat with document**: ask questions about the open PDF or Markdown file and get streamed answers with clickable page citations, powered by local Ollama or configured official APIs (Ollama Cloud, OpenAI-compatible, Google Gemini). The chat model has one tool, `get_context_from_document`, so it can retrieve only the passages it needs and answer conversational follow-ups directly; models that cannot call tools fall back to retrieving context with your question. Outlined PDFs can be scoped to the current chapter or section. Click any answer to inspect the retrieved chunks, their retrieval and decision-model scores, and the exact prompt that was sent. Local mode keeps everything on your machine.
 - **Search that understands meaning**: instant literal find, plus optional semantic search that ranks passages by meaning, not just keywords.
+- **Embedded PDF video**: click videos embedded inside PDF pages (RichMedia, Movie, or Screen annotations) to play them inline right on the page in a built-in flat player, with seeking, volume, playback speed, an expanded view, and fullscreen-no external player required. Inline video follows Dark Reading Mode, Soft Paper, and the focus band so it stays visually consistent with the surrounding page.
 - **Dark Reading Mode**: soft charcoal paper inversion, easy on the eyes for long sessions.
 - **Thumbnail sidebar**: lazy-loaded page previews that stay quick even in long files.
 - **Feels native in the hand**: zoom where you point, kinetic scrolling that glides, optional browser-style middle-click autoscroll, hand panning, and fullscreen.
@@ -64,6 +65,7 @@ dotnet run -c Release -- "C:\path\to\document.pdf"
 | `Ctrl+B` | Toggle the thumbnail sidebar |
 | `Ctrl+Shift+C` | Toggle Chat with document |
 | `F11` | Toggle fullscreen |
+| `Space` / `←` `→` / `↑` `↓` / `M` / `F` / `Esc` | Embedded video: play/pause, seek, volume, mute, expanded fullscreen, close |
 
 ## Learn More
 

@@ -8,6 +8,7 @@ The deep dive behind [Snappy PDF Viewer](../README.md): how it stays fast, full 
 - [AI Providers](#ai-providers)
 - [Find & Semantic Search](#find--semantic-search)
 - [Chat with Document](#chat-with-document)
+- [Embedded PDF Video](#embedded-pdf-video)
 - [Keyboard Shortcuts](#keyboard-shortcuts)
 - [State & Storage](#state--storage)
 - [Requirements & Build](#requirements--build)
@@ -73,6 +74,18 @@ Model and retrieval benchmarks behind these choices are summarized in [model-ben
   <em>Ask a question and get a grounded answer with clickable page citations.</em>
 </p>
 
+## Embedded PDF Video
+
+PDFs can carry video inside page annotations. Snappy detects `RichMedia`, `Movie`, and `Screen` annotations by walking the page tree's `/Annots` dictionaries with **PdfPig** while `PdfDocumentEngine` handles rendering via PDFium. On document open, annotations are scanned asynchronously; visible video regions get a flat play badge drawn directly in `PdfCanvasControl`, and clicking one plays the video **inline, directly over the annotation rectangle on the page**.
+
+- **Inline by default**: the `VideoPlayerControl` is hosted in a clipped overlay layer above `PdfCanvasControl` and follows the page rect through scroll, zoom, rotation, and window resize (using a render transform while scrolling so the PDF viewport stays smooth). Its controls are responsive: secondary buttons collapse when the annotation rect is small. Scrolling the video completely off-screen pauses playback so audio does not continue from an off-screen page.
+- **Expanded view**: the inline player's expand button (or double-click) opens the same player in a centered modal at the current position; the fullscreen button or `F` opens it fullscreen. Closing the expanded view returns to the inline player at the same position and play/pause state.
+- **Extraction and caching**: the annotation's media stream is decoded through its PDF filters (for example `FlateDecode`) on a background thread and written to `%LocalAppData%\SnappyPdfViewer\embedded-videos\<hash>.<ext>`, keyed by the PDF path, size, modification time, and annotation identity. Subsequent clicks reuse the cached file instantly.
+- **Playback**: WPF's `MediaElement` (Windows Media Foundation) handles H.264/MP4 and other codecs supported by Windows. The player includes a thin seek bar, 10-second skip buttons, play/pause, playback speed, volume/mute, expand, fullscreen, retry, and an **Open in default player** fallback if Windows cannot decode the stream.
+- **Reading-filter parity**: embedded video frames are toned by a pixel shader (`ReadingFilterEffect` / `Controls/ReadingFilter.hlsl`) that mirrors the CPU page transforms in `DarkFilterProcessor` and `SoftPaperProcessor`, including the deterministic 256×256 Soft Paper grain tile. Dark Reading Mode presets/sliders and Soft Paper strength, warmth, paper level, and grain update the video live, and the Soft Paper focus band is composited over the inline player rect so the video and its controls receive the same reading-band dimming as the page. The filter is disabled automatically in plain light mode.
+- **Integrated into the reading flow**: `Esc` closes the inline player (or exits fullscreen / closes the expanded view), media handles are released when switching documents or closing the window, and focus returns to the PDF canvas. A decode/extraction failure shows a clear inline error instead of failing silently.
+- **Scope**: only videos embedded in an open PDF are played; standalone video files are not opened as documents.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -93,7 +106,11 @@ Model and retrieval benchmarks behind these choices are summarized in [model-ben
 | `Shift+Wheel` | Horizontal scroll |
 | `PageUp` / `PageDown` / `Home` / `End` | Navigate document |
 | `F11` | Toggle Fullscreen |
-| `Esc` | Close Find bar, chat panel, or exit Fullscreen |
+| `Esc` | Close Find bar, chat panel, inline/expanded embedded video (or exit video fullscreen), or app Fullscreen |
+| `Space` / `K` | While an embedded video is focused/open: play or pause |
+| `←` / `→` | While an embedded video is focused/open: seek back / forward 10 seconds |
+| `↑` / `↓` | While an embedded video is focused/open: volume up / down |
+| `M` / `F` | While an embedded video is focused/open: mute / open expanded fullscreen (or toggle fullscreen in expanded view) |
 
 ### Other interactions
 
@@ -101,6 +118,7 @@ Model and retrieval benchmarks behind these choices are summarized in [model-ben
 - **Double-click** toggles between Fit Width and 135% zoom
 - **Grab panning (PDF)**: press and hold the middle mouse button to grab the page and drag it directly, at any zoom level, like a touch screen; releasing while moving glides to a stop. `Space` + left drag does the same.
 - **Browser-style middle-click autoscroll (Markdown)**: middle-click in a Markdown document to drop a scroll anchor, then move the pointer away from it to scroll in that direction; the farther you move, the faster it glides. Click again, scroll the wheel, or press `Esc` to stop. Auto-scroll is opt-in: enable it in **Settings → Auto-Scroll** to show the toolbar button and activate the `A` shortcut and middle-click gesture.
+- **Embedded video**: click a video embedded in a PDF page to play it inline over the annotation rectangle. The play badge becomes a hand cursor on hover; the filename appears in a small chip while hovering. Use the expand button or double-click for the expanded view, or the fullscreen button/`F` for fullscreen.
 - **Resume state**: remembers last-read page, zoom level, rotation, sidebar state, and dark reading mode per file.
 
 ## State & Storage
@@ -121,6 +139,12 @@ Semantic-search / chat embeddings are persisted per model under:
 
 ```
 %LocalAppData%\SnappyPdfViewer\embeddings\<model>\
+```
+
+Embedded PDF videos are extracted to a local playback cache:
+
+```
+%LocalAppData%\SnappyPdfViewer\embedded-videos\<hash>.<ext>
 ```
 
 ## Requirements & Build
@@ -147,9 +171,9 @@ dotnet run -c Release -- "C:\path\to\document.pdf"
 SnappyPdfViewer/
 ├── App.xaml / App.xaml.cs           # App resources, theme, crash handling
 ├── MainWindow.xaml / MainWindow_xaml.cs  # Main shell & UI logic
-├── Controls/                        # PdfCanvasControl, AutoScrollIndicator, FrameTimeGraph
+├── Controls/                        # PdfCanvasControl, VideoPlayerControl, AutoScrollIndicator, FrameTimeGraph
 ├── Models/                          # PdfModels, ChatModels, DocumentTextSource, PdfNavigationHistory
-├── Services/                        # PDF engine, AI provider clients, Ollama/OpenAI/Gemini services, etc.
+├── Services/                        # PDF engine, embedded-video extraction, AI providers, Ollama/OpenAI/Gemini services, etc.
 ├── app-icon.ico / app-icon.svg      # Application icon
 ├── docs/                            # Guides and technical reference
 └── SnappyPdfViewer.csproj           # .NET 8 WPF project

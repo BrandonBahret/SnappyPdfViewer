@@ -14,6 +14,12 @@ internal static class SoftPaperProcessor
     private const double TileLevelsPerSigma = 50.0;
     private static readonly byte[] GrainTile = BuildGrainTile();
 
+    /// <summary>
+    /// The deterministic 256x256 grain tile (z-score bytes, 128 = zero) shared with the
+    /// video pixel shader so embedded video gets the same paper tooth as the page.
+    /// </summary>
+    internal static ReadOnlySpan<byte> GrainTileData => GrainTile;
+
     /// <summary>Applies the Soft Paper look from <paramref name="source"/> into <paramref name="destination"/>.</summary>
     internal static void Apply(
         byte[] source,
