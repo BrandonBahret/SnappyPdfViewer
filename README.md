@@ -31,7 +31,15 @@ A fast, lightweight Windows reader for **PDFs and Markdown**: silky-smooth on la
 
 ## Credits
 
-Geometric PDF text selection is ported from **[textglide](https://github.com/exezbcz/textglide)** by **[Ondřej Pulc](https://github.com/exezbcz)**, used under the MIT License (© 2026 Ondřej Pulc). Snappy's C# implementation lives in `Services/TextSelection/`.
+Snappy PDF Viewer builds on these open source projects:
+
+- **[PDFium](https://pdfium.googlesource.com/pdfium/)** (BSD-3-Clause, © The PDFium Authors) — Chromium's native PDF rendering engine.
+- **[Docnet.Core](https://github.com/GowenGit/docnet)** by Modestas Petravicius (MIT) — .NET wrapper that bundles PDFium for rendering.
+- **[PdfPig](https://github.com/UglyToad/PdfPig)** by UglyToad (Apache-2.0) — PDF structure parsing for table-of-contents / outline extraction and embedded-video annotations.
+- **[Markdig](https://github.com/xoofx/Markdig)** by Alexandre Mutel (BSD-2-Clause) — CommonMark / GFM Markdown parsing.
+- **[textglide](https://github.com/exezbcz/textglide)** by **[Ondřej Pulc](https://github.com/exezbcz)** (MIT, © 2026 Ondřej Pulc) — geometric PDF text selection, ported to C# in `Services/TextSelection/`.
+
+See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for full third-party license notices.
 
 ## Highlights
 
