@@ -38,7 +38,10 @@ public sealed class PdfCanvasControl : FrameworkElement
     private static readonly Brush LightPaperBrush = CreateFrozenBrush(Colors.White);
     private static readonly Brush DarkPaperBrush = CreateFrozenBrush(Color.FromRgb(30, 31, 34));
     private static readonly Pen PageBorderPen = CreateFrozenPen(Color.FromRgb(56, 60, 68), 1.0);
-    private static readonly Brush SelectionBrush = CreateFrozenBrush(Color.FromArgb(95, 110, 158, 224));
+    private static readonly Color SelectionColor = Color.FromRgb(0, 96, 255);
+    private static readonly Brush SelectionFillBrush = CreateFrozenBrush(SelectionColor);
+    private static readonly Pen SelectionStrokePen = CreateSelectionPen();
+    private const double SelectionOpacity = 0.25;
     private static readonly Brush SearchHighlightBrush = CreateFrozenBrush(Color.FromArgb(105, 255, 190, 40));
     private static readonly Brush LinkHoverBrush = CreateFrozenBrush(Color.FromArgb(58, 76, 145, 226));
     private static readonly Pen LinkHoverPen = CreateFrozenPen(Color.FromArgb(170, 76, 145, 226), 1.0);
@@ -125,6 +128,7 @@ public sealed class PdfCanvasControl : FrameworkElement
     private DocCaret? _collapsedCaret;
     private double? _selectionGoalX;
     private SelectionGesture? _selectionGesture;
+    private readonly Dictionary<int, SelectionSilhouetteCache> _selectionSilhouetteCache = new();
     private long _lastClickTicks;
     private Point _lastClickPoint;
     private int _clickStreak;
@@ -136,6 +140,18 @@ public sealed class PdfCanvasControl : FrameworkElement
     private readonly record struct TextLine(int FirstIndex, int LastIndex, Rect Bounds);
     private readonly record struct ClientTextHit(
         DocCaret Caret, int Page, double DistancePx, double EmPx, bool DirectHit, int BlockId, int LineId);
+
+    private sealed class SelectionSilhouetteCache
+    {
+        public PageSelectionSlice? Slice;
+        public int Rotation;
+        public double PageWidth;
+        public double PageHeight;
+        public double Scale;
+        public bool HasLineEm;
+        public double LineEm;
+        public Geometry? Geometry;
+    }
 
     private sealed class SelectionGesture
     {
@@ -342,6 +358,7 @@ public sealed class PdfCanvasControl : FrameworkElement
         CompletePendingLayoutCallbacks();
         _layoutPending.Clear();
         _layoutCache.Clear();
+        _selectionSilhouetteCache.Clear();
         _linkLoadPending.Clear();
         _searchHighlight = null;
         _searchHighlightRects = Array.Empty<Rect>();
@@ -373,6 +390,7 @@ public sealed class PdfCanvasControl : FrameworkElement
         CompletePendingLayoutCallbacks();
         _layoutPending.Clear();
         _layoutCache.Clear();
+        _selectionSilhouetteCache.Clear();
         _linkLoadPending.Clear();
         _pageTops = Array.Empty<double>();
         _pageHeights = Array.Empty<double>();
@@ -1451,6 +1469,7 @@ public sealed class PdfCanvasControl : FrameworkElement
         _selectionGoalX = null;
         if (_selection is null) return;
         _selection = null;
+        _selectionSilhouetteCache.Clear();
         InvalidateVisual();
     }
 
@@ -1529,6 +1548,7 @@ public sealed class PdfCanvasControl : FrameworkElement
         _edgeGeneration++;
         _selectionGoalX = null;
         _selection = next;
+        if (next is null) _selectionSilhouetteCache.Clear();
         if (next is not null) _collapsedCaret = next.Focus;
         InvalidateVisual();
         if (next is not null && !next.IsDragging && next.IncompletePages.Count > 0)
@@ -2456,12 +2476,67 @@ public sealed class PdfCanvasControl : FrameworkElement
         }
         if (slice is null) return;
 
-        var rects = slice.Rects;
-        for (int i = 0; i < rects.Count; i++)
+        // textglide paints one padded, bridged, rounded silhouette per page. Build it in
+        // page-local DIPs (logical orientation, then rotated into screen space) so scrolling
+        // never rebuilds it.
+        int rotation = TextGlideGeometry.NormalizeCardinalRotation(_rotationDegrees);
+        double scale = (96.0 / 72.0) * _zoom;
+        double lineEm = 0;
+        bool hasLineEm = false;
+        if (_layoutCache.TryGetValue(pageIndex, out var layout) &&
+            layout.MedianEm > 0 && layout.LogicalHeightPx > 0)
         {
-            var rect = rects[i];
-            if (!TextGlideGeometry.IsValidRect(rect)) continue;
-            dc.DrawRectangle(SelectionBrush, null, ToScreenRect(pageRect, rect));
+            lineEm = layout.MedianEm * layout.LogicalHeightPx * scale;
+            hasLineEm = lineEm > 0 && double.IsFinite(lineEm);
+        }
+
+        if (!_selectionSilhouetteCache.TryGetValue(pageIndex, out var cache))
+        {
+            cache = new SelectionSilhouetteCache();
+            _selectionSilhouetteCache[pageIndex] = cache;
+        }
+        bool cacheHit =
+            ReferenceEquals(cache.Slice, slice) &&
+            cache.Rotation == rotation &&
+            cache.PageWidth == pageRect.Width &&
+            cache.PageHeight == pageRect.Height &&
+            cache.Scale == scale &&
+            cache.HasLineEm == hasLineEm &&
+            cache.LineEm == lineEm;
+        if (!cacheHit)
+        {
+            cache.Slice = slice;
+            cache.Rotation = rotation;
+            cache.PageWidth = pageRect.Width;
+            cache.PageHeight = pageRect.Height;
+            cache.Scale = scale;
+            cache.HasLineEm = hasLineEm;
+            cache.LineEm = lineEm;
+            cache.Geometry = TextGlideSilhouette.BuildForPage(
+                slice, rotation, pageRect.Width, pageRect.Height, scale, hasLineEm ? lineEm : null).Geometry;
+        }
+
+        var geometry = cache.Geometry;
+        if (geometry is null || geometry.Bounds.IsEmpty) return;
+
+        dc.PushTransform(new TranslateTransform(pageRect.X, pageRect.Y));
+        try
+        {
+            // Group opacity + solid fill/stroke reproduces textglide's SVG overlay (fill + 1.5px
+            // round-joined stroke in the same color, 25% opacity) with no darker seams at overlaps.
+            dc.PushOpacity(SelectionOpacity);
+            try
+            {
+                dc.DrawGeometry(SelectionFillBrush, SelectionStrokePen, geometry);
+            }
+            finally
+            {
+                dc.Pop();
+            }
+        }
+        finally
+        {
+            dc.Pop();
         }
     }
 
@@ -3227,6 +3302,18 @@ public sealed class PdfCanvasControl : FrameworkElement
         var b = new SolidColorBrush(color);
         b.Freeze();
         return b;
+    }
+
+    private static Pen CreateSelectionPen()
+    {
+        var pen = new Pen(SelectionFillBrush, 1.5)
+        {
+            LineJoin = PenLineJoin.Round,
+            StartLineCap = PenLineCap.Round,
+            EndLineCap = PenLineCap.Round,
+        };
+        pen.Freeze();
+        return pen;
     }
 
     private static Pen CreateFrozenPen(Color color, double thickness)

@@ -69,7 +69,7 @@ dotnet run -c Release -- "C:\path\to\document.pdf"
 
 ## Credits
 
-Geometric PDF text selection is ported from **[textglide](https://github.com/exezbcz/textglide)** by **[Ondřej Pulc](https://github.com/exezbcz)**, used under the MIT License (© 2026 Ondřej Pulc). Snappy's C# implementation in `Services/TextSelection/` adapts textglide's layout, caret, highlight, keyboard and clean-text algorithms to WPF and PDFium.
+Geometric PDF text selection is ported from **[textglide](https://github.com/exezbcz/textglide)** by **[Ondřej Pulc](https://github.com/exezbcz)**, used under the MIT License (© 2026 Ondřej Pulc). Snappy's C# implementation in `Services/TextSelection/` adapts textglide's layout, caret, highlight silhouette, keyboard and clean-text algorithms to WPF and PDFium.
 
 ## Learn More
 

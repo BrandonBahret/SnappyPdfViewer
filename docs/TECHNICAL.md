@@ -196,7 +196,7 @@ Please make sure the project builds cleanly with `dotnet build -c Release` befor
 - **[PDFium](https://pdfium.googlesource.com/pdfium/)** via **[Docnet.Core](https://github.com/docnet-io/docnet)**: native PDF rendering with raw BGRA output
 - **[PdfPig](https://github.com/UglyToad/PdfPig)**: spec-compliant PDF structure parsing for Table of Contents / outline extraction
 - **[Markdig](https://github.com/xoofx/Markdig)**: fast CommonMark / GFM Markdown parsing
-- **[textglide](https://github.com/exezbcz/textglide)** by **[Ondřej Pulc](https://github.com/exezbcz)**: geometric PDF text selection, caret, highlight, keyboard and clean-text algorithms, ported to C# in `Services/TextSelection/` (MIT License, © 2026 Ondřej Pulc; see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md))
+- **[textglide](https://github.com/exezbcz/textglide)** by **[Ondřej Pulc](https://github.com/exezbcz)**: geometric PDF text selection, caret, highlight silhouette, keyboard and clean-text algorithms, ported to C# in `Services/TextSelection/` (MIT License, © 2026 Ondřej Pulc; see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md))
 
 ## License
 
