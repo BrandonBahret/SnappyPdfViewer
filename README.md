@@ -4,25 +4,13 @@
 [![WPF](https://img.shields.io/badge/WPF-Desktop-blueviolet?logo=windows)](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-A fast, lightweight Windows reader for **PDFs and Markdown**: silky-smooth on large documents where browser viewers stutter, with local AI search and chat built in.
+A fast, lightweight Windows reader for **PDFs and Markdown**: silky-smooth on large documents, with local AI search and chat built in.
 
 <p align="center">
   <img src="docs/screenshots/hero.png" alt="Snappy PDF Viewer: light reading mode with the virtualized thumbnail sidebar" width="860" />
   <br>
   <em>Light reading mode with the virtualized thumbnail sidebar.</em>
 </p>
-
-## Highlights
-
-- **Silky-smooth on big documents**: a virtualized canvas draws only what's on screen, with memory kept in check. No browser, no stutter.
-- **Chat with document**: ask questions about the open PDF or Markdown file and get streamed answers with clickable page citations, powered by local Ollama or configured official APIs (Ollama Cloud, OpenAI-compatible, Google Gemini). The chat model has one tool, `get_context_from_document`, so it can retrieve only the passages it needs and answer conversational follow-ups directly; models that cannot call tools fall back to retrieving context with your question. Outlined PDFs can be scoped to the current chapter or section. Click any answer to inspect the retrieved chunks, their retrieval and decision-model scores, and the exact prompt that was sent. Local mode keeps everything on your machine.
-- **Search that understands meaning**: instant literal find, plus optional semantic search that ranks passages by meaning, not just keywords.
-- **Embedded PDF video**: click videos embedded inside PDF pages (RichMedia, Movie, or Screen annotations) to play them inline right on the page in a built-in flat player, with seeking, volume, playback speed, an expanded view, and fullscreen-no external player required. Inline video follows Dark Reading Mode, Soft Paper, and the focus band so it stays visually consistent with the surrounding page.
-- **Dark Reading Mode**: soft charcoal paper inversion, easy on the eyes for long sessions.
-- **Thumbnail sidebar**: lazy-loaded page previews that stay quick even in long files.
-- **Feels native in the hand**: zoom where you point, kinetic scrolling that glides, optional browser-style middle-click autoscroll, hand panning, and fullscreen.
-- **Picks up where you left off**: remembers your page, zoom, rotation, sidebar and dark-mode choices per file, plus recent files.
-- **Markdown too**: clean GFM rendering with customizable themes.
 
 ## Screenshots
 
@@ -40,6 +28,22 @@ A fast, lightweight Windows reader for **PDFs and Markdown**: silky-smooth on la
     </td>
   </tr>
 </table>
+
+## Credits
+
+Geometric PDF text selection is ported from **[textglide](https://github.com/exezbcz/textglide)** by **[Ondřej Pulc](https://github.com/exezbcz)**, used under the MIT License (© 2026 Ondřej Pulc). Snappy's C# implementation lives in `Services/TextSelection/`.
+
+## Highlights
+
+- **Silky-smooth on big documents**: virtualized rendering keeps memory low and scrolling fluid, with no browser.
+- **Chat with document**: ask questions about the open PDF or Markdown file and get streamed answers with clickable page citations. Works with local Ollama or your own API provider. Click any answer to inspect the retrieved chunks and exact prompt.
+- **Search that understands meaning**: instant literal find, plus optional semantic search.
+- **Embedded PDF video**: play videos embedded in PDF pages inline, with seeking, speed, volume, expanded view, and fullscreen.
+- **Dark Reading Mode**: soft charcoal paper inversion for long sessions.
+- **Thumbnail sidebar**: lazy-loaded page previews that stay quick in long files.
+- **Feels native in the hand**: zoom where you point, kinetic scrolling, middle-click autoscroll, hand panning, and fullscreen.
+- **Picks up where you left off**: remembers page, zoom, rotation, sidebar, and dark-mode choices per file, plus recent files.
+- **Markdown too**: clean GFM rendering with customizable themes.
 
 ## Quick Start
 
@@ -66,10 +70,6 @@ dotnet run -c Release -- "C:\path\to\document.pdf"
 | `Ctrl+Shift+C` | Toggle Chat with document |
 | `F11` | Toggle fullscreen |
 | `Space` / `←` `→` / `↑` `↓` / `M` / `F` / `Esc` | Embedded video: play/pause, seek, volume, mute, expanded fullscreen, close |
-
-## Credits
-
-Geometric PDF text selection is ported from **[textglide](https://github.com/exezbcz/textglide)** by **[Ondřej Pulc](https://github.com/exezbcz)**, used under the MIT License (© 2026 Ondřej Pulc). Snappy's C# implementation in `Services/TextSelection/` adapts textglide's layout, caret, highlight silhouette, keyboard and clean-text algorithms to WPF and PDFium.
 
 ## Learn More
 
