@@ -67,6 +67,10 @@ dotnet run -c Release -- "C:\path\to\document.pdf"
 | `F11` | Toggle fullscreen |
 | `Space` / `←` `→` / `↑` `↓` / `M` / `F` / `Esc` | Embedded video: play/pause, seek, volume, mute, expanded fullscreen, close |
 
+## Credits
+
+Geometric PDF text selection is ported from **[textglide](https://github.com/exezbcz/textglide)** by **[Ondřej Pulc](https://github.com/exezbcz)**, used under the MIT License (© 2026 Ondřej Pulc). Snappy's C# implementation in `Services/TextSelection/` adapts textglide's layout, caret, highlight, keyboard and clean-text algorithms to WPF and PDFium.
+
 ## Learn More
 
 - **[Technical Reference](docs/TECHNICAL.md)**: architecture, performance notes, full shortcut list, Ollama setup, storage, and project layout.

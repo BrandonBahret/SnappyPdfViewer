@@ -9,7 +9,14 @@ using SnappyPdfViewer.Models;
 
 namespace SnappyPdfViewer.Services;
 
-public readonly record struct PageChar(char Char, Rect NormalizedRect);
+public readonly record struct PageChar(char Char, Rect NormalizedRect)
+{
+    /// <summary>Screen-space glyph baseline direction in degrees (0 = left-to-right, 270 = upward).</summary>
+    public double AngleDegrees { get; init; }
+    public bool Vertical { get; init; }
+    public bool Rotated { get; init; }
+    public double FontSizePoints { get; init; }
+}
 public readonly record struct InternalPageLink(Rect NormalizedRect, int DestinationPageIndex, Point? DestinationPoint);
 
 /// <summary>An unfiltered BGRA32 page raster owned by the caller until released back to the engine pool.</summary>
@@ -398,7 +405,9 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
                 {
                     uint u = FPDFText_GetUnicode(textPage, i);
                     if (u == 0 || u > 0xFFFF) continue;
-                    char ch = (char)u;
+                    // PDFium reports a line-final hyphenation glyph as the control marker U+0002
+                    // (U+FFFE in text extraction arrays); restore the printed hyphen.
+                    char ch = u is 0x0002 or 0xFFFE ? '-' : (char)u;
                     if (ch is >= 'P' and <= 'S')
                         ch = MapLegacyMathGlyph(textPage, i, ch, ref fontNameBuffer);
                     sb.Append(ch);
@@ -446,24 +455,50 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
                 {
                     uint u = FPDFText_GetUnicode(textPage, i);
                     if (u == 0 || u > 0xFFFF) continue;
-                    char ch = (char)u;
+                    // PDFium reports a line-final hyphenation glyph as the control marker U+0002
+                    // (U+FFFE in text extraction arrays); restore the printed hyphen.
+                    char ch = u is 0x0002 or 0xFFFE ? '-' : (char)u;
                     if (ch is >= 'P' and <= 'S')
                         ch = MapLegacyMathGlyph(textPage, i, ch, ref fontNameBuffer);
 
-                    if (FPDFText_GetLooseCharBox(textPage, i, out var b) == 0 || b.Right <= b.Left)
+                    double angleDegrees = 0;
+                    if (FPDFText_GetMatrix(textPage, i, out MatrixF matrix) != 0 &&
+                        (matrix.A != 0 || matrix.B != 0))
                     {
-                        list.Add(new PageChar(ch, Rect.Empty));
-                        continue;
+                        double angle = Math.Atan2(-matrix.B, matrix.A) * (180.0 / Math.PI);
+                        if (angle < 0) angle += 360.0;
+                        if (angle >= 359.5) angle = 0;
+                        angleDegrees = angle;
+                    }
+                    int quadrant = ((int)Math.Round(angleDegrees / 90.0) % 4 + 4) % 4;
+                    bool vertical = quadrant == 1 || quadrant == 3;
+                    double deviation = Math.Abs(angleDegrees - quadrant * 90.0);
+                    if (deviation > 180) deviation = 360 - deviation;
+                    bool rotated = deviation > 3.0;
+
+                    double normalizedX = 0, normalizedY = 0, normalizedW = 0, normalizedH = 0;
+                    if (FPDFText_GetLooseCharBox(textPage, i, out var b) != 0 && b.Right > b.Left)
+                    {
+                        FPDF_PageToDevice(page, 0, 0, 10000, 10000, 0, b.Left, b.Top, out int x1, out int y1);
+                        FPDF_PageToDevice(page, 0, 0, 10000, 10000, 0, b.Right, b.Bottom, out int x2, out int y2);
+
+                        double l = Math.Clamp(Math.Min(x1, x2) / 10000.0, 0.0, 1.0);
+                        double t = Math.Clamp(Math.Min(y1, y2) / 10000.0, 0.0, 1.0);
+                        double r = Math.Clamp(Math.Max(x1, x2) / 10000.0, 0.0, 1.0);
+                        double bt = Math.Clamp(Math.Max(y1, y2) / 10000.0, 0.0, 1.0);
+                        normalizedX = l;
+                        normalizedY = t;
+                        normalizedW = Math.Max(0, r - l);
+                        normalizedH = Math.Max(0, bt - t);
                     }
 
-                    FPDF_PageToDevice(page, 0, 0, 10000, 10000, 0, b.Left, b.Top, out int x1, out int y1);
-                    FPDF_PageToDevice(page, 0, 0, 10000, 10000, 0, b.Right, b.Bottom, out int x2, out int y2);
-
-                    double l = Math.Clamp(Math.Min(x1, x2) / 10000.0, 0.0, 1.0);
-                    double t = Math.Clamp(Math.Min(y1, y2) / 10000.0, 0.0, 1.0);
-                    double r = Math.Clamp(Math.Max(x1, x2) / 10000.0, 0.0, 1.0);
-                    double bt = Math.Clamp(Math.Max(y1, y2) / 10000.0, 0.0, 1.0);
-                    list.Add(new PageChar(ch, new Rect(l, t, Math.Max(0, r - l), Math.Max(0, bt - t))));
+                    list.Add(new PageChar(ch, new Rect(normalizedX, normalizedY, normalizedW, normalizedH))
+                    {
+                        AngleDegrees = angleDegrees,
+                        Vertical = vertical,
+                        Rotated = rotated,
+                        FontSizePoints = ch == '\r' || ch == '\n' ? 0 : FPDFText_GetFontSize(textPage, i),
+                    });
                 }
 
                 _charCache[pageIndex] = list;
@@ -648,6 +683,9 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
     [StructLayout(LayoutKind.Sequential)]
     private struct RectF { public float Left, Top, Right, Bottom; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MatrixF { public float A, B, C, D, E, F; }
+
     [DllImport(LibName)] private static extern void FPDF_InitLibrary();
     [DllImport(LibName)] private static extern IntPtr FPDF_LoadMemDocument64(IntPtr buf, nuint size, string? password);
     [DllImport(LibName)] private static extern void FPDF_CloseDocument(IntPtr doc);
@@ -665,6 +703,8 @@ public sealed class PdfDocumentEngine : IDisposable, IDocumentTextSource
     [DllImport(LibName)] private static extern uint FPDFText_GetUnicode(IntPtr text, int i);
     [DllImport(LibName)] private static extern uint FPDFText_GetFontInfo(IntPtr text, int i, byte[]? buffer, uint buflen, out int flags);
     [DllImport(LibName)] private static extern int FPDFText_GetLooseCharBox(IntPtr text, int i, out RectF box);
+    [DllImport(LibName)] private static extern int FPDFText_GetMatrix(IntPtr text, int i, out MatrixF matrix);
+    [DllImport(LibName)] private static extern double FPDFText_GetFontSize(IntPtr text, int i);
     [DllImport(LibName)] private static extern int FPDF_PageToDevice(IntPtr page, int x, int y, int w, int h, int rot, double px, double py, out int dx, out int dy);
     [DllImport(LibName)] private static extern int FPDFLink_Enumerate(IntPtr page, ref int startPos, out IntPtr linkAnnot);
     [DllImport(LibName)] private static extern int FPDFLink_GetAnnotRect(IntPtr linkAnnot, out RectF rect);

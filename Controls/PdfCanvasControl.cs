@@ -111,16 +111,47 @@ public sealed class PdfCanvasControl : FrameworkElement
     private const double PanFlingFrictionPerSec = 2.6;
     private const double PanFlingStopSpeedPxPerSec = 18.0;
 
-    // PDF text selection state (character indices within a single page).
-    private bool _isSelectingText;
-    private bool _selectionDragged;
-    private int _selPage = -1;
-    private int _selAnchor = -1;
-    private int _selActive = -1;
+    // textglide geometric help: advances the selection during edge autoscroll.
+    private readonly DispatcherTimer _selectionAutoScrollTimer;
+    private long _selectionAutoScrollLastTicks;
+    private double _selectionAutoScrollRemainderX;
+    private double _selectionAutoScrollRemainderY;
+
+    // PDF text selection state (textglide geometric selection engine over a cached page layout).
+    private readonly Dictionary<int, PageLayout> _layoutCache = new();
+    private readonly Dictionary<int, List<Action<PageLayout?>>> _layoutCallbacks = new();
+    private readonly HashSet<int> _layoutPending = new();
+    private DocumentSelection? _selection;
+    private DocCaret? _collapsedCaret;
+    private double? _selectionGoalX;
+    private SelectionGesture? _selectionGesture;
+    private long _lastClickTicks;
+    private Point _lastClickPoint;
+    private int _clickStreak;
+    private bool _lastGestureDragged;
+    private int _preloadGeneration;
+    private int _edgeGeneration;
     private SearchHit? _searchHighlight;
     private IReadOnlyList<Rect> _searchHighlightRects = Array.Empty<Rect>();
-    private Point _selDownPoint;
     private readonly record struct TextLine(int FirstIndex, int LastIndex, Rect Bounds);
+    private readonly record struct ClientTextHit(
+        DocCaret Caret, int Page, double DistancePx, double EmPx, bool DirectHit, int BlockId, int LineId);
+
+    private sealed class SelectionGesture
+    {
+        public Point StartPoint;
+        public Point Client;
+        public DocCaret? Anchor;
+        public DocCaret? RawFocus;
+        public DocCaret? Focus;
+        public SelectionGranularity Granularity;
+        public (DocCaret Start, DocCaret End)? AnchorRange;
+        public readonly Dictionary<int, int> PreferredBlockByPage = new();
+        public readonly Dictionary<int, int> PreviousLineByPage = new();
+        public bool PendingMargin;
+        public bool Moved;
+        public bool Shift;
+    }
     private InternalPageLink? _hoveredInternalLink;
     private int _hoveredLinkPage = -1;
     private readonly Dictionary<int, List<EmbeddedVideoAnnotation>> _embeddedVideosByPage = new();
@@ -156,7 +187,7 @@ public sealed class PdfCanvasControl : FrameworkElement
     private int _paintSampleCount;
     private long _lastPaintTicks;
 
-    public bool HasSelection => _selPage >= 0 && _selAnchor >= 0 && _selActive >= 0 && (_selectionDragged || _selAnchor != _selActive);
+    public bool HasSelection => _selection is not null;
 
     // Debounce timer so rapid zooming scales cached bitmaps instantly on GPU
     // and only triggers crisp PDFium re-rasterization once zoom settles.
@@ -255,11 +286,17 @@ public sealed class PdfCanvasControl : FrameworkElement
             RefreshScalingMode();
         };
 
+        _selectionAutoScrollTimer = new DispatcherTimer(DispatcherPriority.Render)
+        {
+            Interval = TimeSpan.FromMilliseconds(15)
+        };
+        _selectionAutoScrollTimer.Tick += (_, _) => OnSelectionAutoScrollTick();
+
         var ctx = new ContextMenu();
         var copyItem = new MenuItem { Header = "Copy", InputGestureText = "Ctrl+C" };
         copyItem.Click += (_, _) => CopySelectionToClipboard();
-        var selectAllItem = new MenuItem { Header = "Select all on page", InputGestureText = "Ctrl+A" };
-        selectAllItem.Click += (_, _) => SelectAllOnCurrentPage();
+        var selectAllItem = new MenuItem { Header = "Select all", InputGestureText = "Ctrl+A" };
+        selectAllItem.Click += (_, _) => SelectAll();
         var clearItem = new MenuItem { Header = "Clear selection" };
         clearItem.Click += (_, _) => ClearSelection();
         ctx.Opened += (_, _) =>
@@ -302,6 +339,9 @@ public sealed class PdfCanvasControl : FrameworkElement
         ClearSelection();
         _documentVersion++;
         _charLoadCallbacks.Clear();
+        CompletePendingLayoutCallbacks();
+        _layoutPending.Clear();
+        _layoutCache.Clear();
         _linkLoadPending.Clear();
         _searchHighlight = null;
         _searchHighlightRects = Array.Empty<Rect>();
@@ -330,6 +370,9 @@ public sealed class PdfCanvasControl : FrameworkElement
         ClearSelection();
         _documentVersion++;
         _charLoadCallbacks.Clear();
+        CompletePendingLayoutCallbacks();
+        _layoutPending.Clear();
+        _layoutCache.Clear();
         _linkLoadPending.Clear();
         _pageTops = Array.Empty<double>();
         _pageHeights = Array.Empty<double>();
@@ -992,12 +1035,6 @@ public sealed class PdfCanvasControl : FrameworkElement
         ScheduleVisibleRenders();
     }
 
-    protected override void OnLostMouseCapture(MouseEventArgs e)
-    {
-        base.OnLostMouseCapture(e);
-        if (_isPanning) EndPan(allowFling: false);
-    }
-
     public void SetSpacePanActive(bool active)
     {
         _spaceHeld = active;
@@ -1110,48 +1147,185 @@ public sealed class PdfCanvasControl : FrameworkElement
             }
         }
 
-        if (e.ChangedButton == MouseButton.Left && e.ClickCount == 2)
+        if (e.ChangedButton != MouseButton.Left || _engine is null || !_engine.IsOpen) return;
+
+        Point pt = e.GetPosition(this);
+        long now = Stopwatch.GetTimestamp();
+        double elapsedMs = _lastClickTicks > 0
+            ? (now - _lastClickTicks) * 1000.0 / Stopwatch.Frequency
+            : double.MaxValue;
+        bool isStreak =
+            !_lastGestureDragged &&
+            elapsedMs <= 420.0 &&
+            (pt - _lastClickPoint).Length <= 8.0;
+        _clickStreak = isStreak ? Math.Min(4, _clickStreak + 1) : 1;
+        _lastClickTicks = now;
+        _lastClickPoint = pt;
+        _lastGestureDragged = false;
+
+        bool shiftDown = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+        if (!shiftDown && _clickStreak == 1 &&
+            TryHitTestInternalLink(pt, out _, out _, out InternalPageLink? link) && link is InternalPageLink targetLink)
         {
-            // Double-click toggles between Fit Width and 135% reading zoom.
-            if (Math.Abs(_zoom - 1.0) > 0.15)
-            {
-                FitWidth();
-            }
-            else
-            {
-                SetZoom(1.35, e.GetPosition(this), notifyFitInvalidated: true);
-            }
+            ClearSelection();
+            InternalLinkNavigationRequested?.Invoke(targetLink);
             e.Handled = true;
             return;
         }
 
-        if (e.ChangedButton == MouseButton.Left && _engine is not null && _engine.IsOpen)
+        var hit = ResolveClientTextPoint(pt);
+        if (hit is null && IsPointOverPendingLayout(pt))
         {
-            Point pt = e.GetPosition(this);
-            if (TryHitTestInternalLink(pt, out _, out _, out InternalPageLink? link) && link is InternalPageLink targetLink)
+            // The page layout is still loading; consume the click without disturbing selection.
+            e.Handled = true;
+            return;
+        }
+
+        // Shift+click extends from the existing selection or collapsed caret, even in margins.
+        if (shiftDown && (_selection is not null || _collapsedCaret is not null) && hit is ClientTextHit shiftHit)
+        {
+            DocCaret shiftAnchor = _selection?.Anchor ?? _collapsedCaret!.Value;
+            BeginSelectionGesture(pt, shiftHit, SelectionGranularity.Char, shift: true, anchorOverride: shiftAnchor);
+            var extended = TextGlideSelectionBuilder.Build(
+                GetCachedLayout,
+                _engine.PageCount,
+                shiftAnchor,
+                shiftHit.Caret,
+                SelectionGranularity.Char,
+                isDragging: true);
+            CommitSelection(extended, emitComplete: false);
+            e.Handled = true;
+            return;
+        }
+
+        double nearThreshold = hit is ClientTextHit h0 ? Math.Max(14.0, h0.EmPx * 1.15) : 14.0;
+        bool isNearText = hit is ClientTextHit nh && (nh.DirectHit || nh.DistancePx <= nearThreshold);
+
+        if (!isNearText)
+        {
+            // Preserve Snappy's double-click zoom only when the click is not near selectable text.
+            if (!shiftDown && _clickStreak == 2)
             {
-                ClearSelection();
-                InternalLinkNavigationRequested?.Invoke(targetLink);
+                if (Math.Abs(_zoom - 1.0) > 0.15)
+                {
+                    FitWidth();
+                }
+                else
+                {
+                    SetZoom(1.35, pt, notifyFitInvalidated: true);
+                }
                 e.Handled = true;
                 return;
             }
-            if (TryHitTestChar(pt, out int hitPage, out int hitChar))
+            if (_clickStreak > 2)
             {
-                _isSelectingText = true;
-                _selectionDragged = false;
-                _selDownPoint = pt;
-                _selPage = hitPage;
-                _selAnchor = hitChar;
-                _selActive = hitChar;
-                CaptureMouse();
-                InvalidateVisual();
                 e.Handled = true;
+                return;
             }
-            else
+
+            _collapsedCaret = null;
+            CommitSelection(null, emitComplete: false);
+            _selectionGesture = new SelectionGesture
             {
-                ClearSelection();
-            }
+                StartPoint = pt,
+                Client = pt,
+                PendingMargin = true,
+            };
+            CaptureMouse();
+            e.Handled = true;
+            return;
         }
+
+        var textHit = hit!.Value;
+        var layout = GetCachedLayout(textHit.Page);
+        if (layout is null)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        SelectionGranularity granularity =
+            _clickStreak == 2 ? SelectionGranularity.Word :
+            _clickStreak == 3 ? SelectionGranularity.Line :
+            _clickStreak >= 4 ? SelectionGranularity.Block :
+            SelectionGranularity.Char;
+
+        DocCaret anchor = textHit.Caret;
+        DocCaret focus = textHit.Caret;
+        (DocCaret Start, DocCaret End)? anchorRange = null;
+
+        if (granularity == SelectionGranularity.Word)
+        {
+            anchorRange = TextGlideCaret.ExpandCaretToWord(layout, textHit.Caret);
+            anchor = anchorRange.Value.Start;
+            focus = anchorRange.Value.End;
+        }
+        else if (granularity == SelectionGranularity.Line)
+        {
+            anchorRange = TextGlideCaret.ExpandCaretToLine(layout, textHit.Caret);
+            anchor = anchorRange.Value.Start;
+            focus = anchorRange.Value.End;
+        }
+        else if (granularity == SelectionGranularity.Block)
+        {
+            anchorRange = TextGlideCaret.ExpandCaretToParagraph(layout, textHit.Caret);
+            anchor = anchorRange.Value.Start;
+            focus = anchorRange.Value.End;
+        }
+
+        _collapsedCaret = textHit.Caret;
+        _selectionGesture = new SelectionGesture
+        {
+            StartPoint = pt,
+            Client = pt,
+            Anchor = anchor,
+            RawFocus = textHit.Caret,
+            Focus = focus,
+            Granularity = granularity,
+            AnchorRange = anchorRange,
+            PendingMargin = false,
+            Shift = false,
+        };
+        _selectionGesture.PreferredBlockByPage[textHit.Page] = textHit.BlockId;
+        _selectionGesture.PreviousLineByPage[textHit.Page] = textHit.LineId;
+        CaptureMouse();
+
+        if (granularity != SelectionGranularity.Char)
+        {
+            var immediate = TextGlideSelectionBuilder.Build(
+                GetCachedLayout, _engine.PageCount, anchor, focus, granularity, isDragging: true);
+            CommitSelection(immediate, emitComplete: false);
+        }
+        else if (_selection is not null)
+        {
+            CommitSelection(null, emitComplete: false);
+        }
+        e.Handled = true;
+    }
+
+    private void BeginSelectionGesture(
+        Point pt,
+        ClientTextHit hit,
+        SelectionGranularity granularity,
+        bool shift,
+        DocCaret? anchorOverride = null)
+    {
+        var anchor = anchorOverride ?? hit.Caret;
+        _selectionGesture = new SelectionGesture
+        {
+            StartPoint = pt,
+            Client = pt,
+            Anchor = anchor,
+            RawFocus = hit.Caret,
+            Focus = hit.Caret,
+            Granularity = granularity,
+            AnchorRange = null,
+            PendingMargin = false,
+            Shift = shift,
+        };
+        _selectionGesture.PreferredBlockByPage[hit.Page] = hit.BlockId;
+        _selectionGesture.PreviousLineByPage[hit.Page] = hit.LineId;
+        CaptureMouse();
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -1168,16 +1342,17 @@ public sealed class PdfCanvasControl : FrameworkElement
             return;
         }
 
-        if (_isSelectingText && _selPage >= 0)
+        if (_selectionGesture is { } gesture)
         {
-            if (!_selectionDragged && (current - _selDownPoint).Length > 3.0)
-                _selectionDragged = true;
-
-            int idx = FindNearestCharIndex(_selPage, current);
-            if (idx >= 0 && idx != _selActive)
+            gesture.Client = current;
+            if (!gesture.Moved && (current - gesture.StartPoint).Length >= 3.0)
             {
-                _selActive = idx;
-                InvalidateVisual();
+                gesture.Moved = true;
+                StartSelectionAutoScroll();
+            }
+            if (gesture.Moved)
+            {
+                UpdateSelectionGestureFrame(allowAutoscroll: true);
             }
             e.Handled = true;
             return;
@@ -1211,7 +1386,7 @@ public sealed class PdfCanvasControl : FrameworkElement
             _hoveredInternalLink = overLink ? link : null;
             InvalidateVisual();
         }
-        Cursor targetCursor = (overVideo || overLink) ? Cursors.Hand : TryHitTestChar(current, out _, out _) ? Cursors.IBeam : Cursors.Arrow;
+        Cursor targetCursor = (overVideo || overLink) ? Cursors.Hand : IsPointNearSelectableText(current) ? Cursors.IBeam : Cursors.Arrow;
         if (!ReferenceEquals(Cursor, targetCursor)) Cursor = targetCursor;
     }
 
@@ -1240,72 +1415,83 @@ public sealed class PdfCanvasControl : FrameworkElement
             return;
         }
 
-        if (_isSelectingText)
+        if (_selectionGesture is not null && e.ChangedButton == MouseButton.Left)
         {
-            _isSelectingText = false;
-            ReleaseMouseCapture();
-            if (!_selectionDragged)
-            {
-                ClearSelection();
-            }
-            else
-            {
-                InvalidateVisual();
-                NotifyTextSelected();
-            }
+            _selectionGesture.Client = e.GetPosition(this);
+            if (_selectionGesture.Moved)
+                UpdateSelectionGestureFrame(allowAutoscroll: false);
+            FinishSelectionGesture(emitComplete: true);
             e.Handled = true;
+        }
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        if (_isPanning)
+        {
+            EndPan(allowFling: false);
+        }
+        else if (_selectionGesture is not null)
+        {
+            FinishSelectionGesture(emitComplete: true);
         }
     }
 
     public void ClearSelection()
     {
-        if (_selPage < 0 && _selAnchor < 0 && _selActive < 0) return;
-        _selPage = -1;
-        _selAnchor = -1;
-        _selActive = -1;
-        _selectionDragged = false;
+        _preloadGeneration++;
+        _edgeGeneration++;
+        StopSelectionAutoScroll();
+        bool hadGesture = _selectionGesture is not null;
+        _selectionGesture = null;
+        if (hadGesture && IsMouseCaptured)
+            ReleaseMouseCapture();
+        _collapsedCaret = null;
+        _selectionGoalX = null;
+        if (_selection is null) return;
+        _selection = null;
         InvalidateVisual();
     }
 
-    public void SelectAllOnCurrentPage()
-    {
-        if (_engine is null || !_engine.IsOpen) return;
-        int page = _currentPageIndex;
-        WithPageCharacters(page, chars =>
-        {
-            if (chars.Count == 0 || page != _currentPageIndex) return;
-            _selPage = page;
-            _selAnchor = 0;
-            _selActive = chars.Count - 1;
-            _selectionDragged = true;
-            InvalidateVisual();
-            NotifyTextSelected();
-        });
-    }
+    public void SelectAll() => _ = SelectAllAsync();
+
+    /// <summary>Kept for callers from the single-page selection era; now selects the whole document.</summary>
+    public void SelectAllOnCurrentPage() => SelectAll();
 
     public bool TryGetSelectedText(out string text, out int pageIndex)
     {
         text = string.Empty;
-        pageIndex = _selPage;
-        if (!HasSelection || _engine is null || !_engine.IsOpen || _selPage < 0) return false;
-        if (!_engine.TryGetCachedPageCharacters(_selPage, out var chars) || chars.Count == 0) return false;
-
-        int start = Math.Clamp(Math.Min(_selAnchor, _selActive), 0, chars.Count - 1);
-        int end = Math.Clamp(Math.Max(_selAnchor, _selActive), 0, chars.Count - 1);
-
-        text = SelectedTextFormatter.Format(chars, start, end);
-        return text.Length > 0;
+        pageIndex = -1;
+        var selection = _selection;
+        if (selection is null) return false;
+        pageIndex = selection.Start.Page;
+        string selected = selection.Text;
+        if (string.IsNullOrWhiteSpace(selected)) return false;
+        text = selected;
+        return true;
     }
 
-    private void NotifyTextSelected()
+    private void NotifyTextSelected(DocumentSelection selection)
     {
-        if (!TryGetSelectedText(out string text, out int pageIndex)) return;
-        TextSelected?.Invoke(text, pageIndex);
+        string text = selection.Text;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        TextSelected?.Invoke(text, selection.Start.Page);
     }
 
     public bool CopySelectionToClipboard()
     {
-        if (!TryGetSelectedText(out string text, out _)) return false;
+        var selection = _selection;
+        if (selection is null) return false;
+        if (selection.IncompletePages.Count == 0)
+            return CopyTextToClipboard(selection.Text);
+        _ = CopyIncompleteSelectionAsync(selection);
+        return true;
+    }
+
+    private static bool CopyTextToClipboard(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
         try
         {
             Clipboard.SetText(text);
@@ -1315,6 +1501,702 @@ public sealed class PdfCanvasControl : FrameworkElement
         {
             return false;
         }
+    }
+
+    private async Task CopyIncompleteSelectionAsync(DocumentSelection selection)
+    {
+        try
+        {
+            var anchor = selection.Anchor;
+            var focus = selection.Focus;
+            var granularity = selection.Granularity;
+            int version = _documentVersion;
+            await EnsureLayoutsLoadedAsync(selection.IncompletePages);
+            if (version != _documentVersion) return;
+            var refreshed = TextGlideSelectionBuilder.Build(
+                GetCachedLayout, _engine?.PageCount ?? 0, anchor, focus, granularity, isDragging: false);
+            string text = refreshed?.Text ?? selection.Text;
+            CopyTextToClipboard(text);
+        }
+        catch
+        {
+            // Copy is best effort; never surface clipboard/layout failures.
+        }
+    }
+
+    private void CommitSelection(DocumentSelection? next, bool emitComplete)
+    {
+        _edgeGeneration++;
+        _selectionGoalX = null;
+        _selection = next;
+        if (next is not null) _collapsedCaret = next.Focus;
+        InvalidateVisual();
+        if (next is not null && !next.IsDragging && next.IncompletePages.Count > 0)
+            PreloadIncompletePages(next);
+        if (emitComplete && next is not null)
+            NotifyTextSelected(next);
+    }
+
+    private async void PreloadIncompletePages(DocumentSelection selection)
+    {
+        try
+        {
+            int gen = ++_preloadGeneration;
+            int version = _documentVersion;
+            var anchor = selection.Anchor;
+            var focus = selection.Focus;
+            var granularity = selection.Granularity;
+            await EnsureLayoutsLoadedAsync(selection.IncompletePages);
+            if (version != _documentVersion || gen != _preloadGeneration) return;
+            var current = _selection;
+            if (current is null || current.Anchor != anchor || current.Focus != focus || current.Granularity != granularity)
+                return;
+            var refreshed = TextGlideSelectionBuilder.Build(
+                GetCachedLayout, _engine?.PageCount ?? 0, anchor, focus, granularity, isDragging: false);
+            if (refreshed is null) return;
+            string oldText = current.Text;
+            _selection = refreshed;
+            InvalidateVisual();
+            if (refreshed.Text != oldText)
+                NotifyTextSelected(refreshed);
+        }
+        catch
+        {
+            // Background preloading is best effort.
+        }
+    }
+
+    private async Task EnsureLayoutsLoadedAsync(IEnumerable<int> pages)
+    {
+        int version = _documentVersion;
+        int pageCount = _engine?.PageCount ?? 0;
+        var queue = new Queue<int>();
+        var seen = new HashSet<int>();
+        foreach (int p in pages)
+        {
+            if (p < 0 || p >= pageCount || _layoutCache.ContainsKey(p)) continue;
+            if (seen.Add(p)) queue.Enqueue(p);
+        }
+        var active = new List<Task<PageLayout?>>();
+        while (queue.Count > 0 || active.Count > 0)
+        {
+            while (active.Count < 4 && queue.Count > 0)
+            {
+                if (version != _documentVersion) return;
+                active.Add(LoadPageLayoutAsync(queue.Dequeue()));
+            }
+            if (active.Count == 0) break;
+            var done = await Task.WhenAny(active);
+            active.Remove(done);
+            try { await done; } catch { }
+            if (version != _documentVersion) return;
+        }
+    }
+
+    private Task<PageLayout?> LoadPageLayoutAsync(int pageIndex)
+    {
+        if (_layoutCache.TryGetValue(pageIndex, out var cached))
+            return Task.FromResult<PageLayout?>(cached);
+        var tcs = new TaskCompletionSource<PageLayout?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        RequestPageLayout(pageIndex, layout => tcs.TrySetResult(layout));
+        return tcs.Task;
+    }
+
+    private PageLayout? GetCachedLayout(int pageIndex) =>
+        _layoutCache.TryGetValue(pageIndex, out var layout) ? layout : null;
+
+    private void CompletePendingLayoutCallbacks()
+    {
+        if (_layoutCallbacks.Count == 0) return;
+        var pending = new List<Action<PageLayout?>>();
+        foreach (var list in _layoutCallbacks.Values)
+            pending.AddRange(list);
+        _layoutCallbacks.Clear();
+        foreach (var cb in pending)
+        {
+            try { cb(null); } catch { }
+        }
+    }
+
+    private void RequestPageLayout(int pageIndex, Action<PageLayout?>? callback = null)
+    {
+        if (_engine is null || !_engine.IsOpen || pageIndex < 0 || pageIndex >= _engine.PageCount)
+        {
+            callback?.Invoke(null);
+            return;
+        }
+        if (_layoutCache.TryGetValue(pageIndex, out var cached))
+        {
+            callback?.Invoke(cached);
+            return;
+        }
+        if (callback is not null)
+        {
+            if (!_layoutCallbacks.TryGetValue(pageIndex, out var callbacks))
+            {
+                callbacks = new List<Action<PageLayout?>>();
+                _layoutCallbacks[pageIndex] = callbacks;
+            }
+            callbacks.Add(callback);
+        }
+        if (!_layoutPending.Add(pageIndex)) return;
+
+        int requestVersion = _documentVersion;
+        var engine = _engine;
+        double widthPts = 612, heightPts = 792;
+        try
+        {
+            var metrics = engine.PageMetrics;
+            if (pageIndex < metrics.Count)
+            {
+                widthPts = metrics[pageIndex].WidthPoints;
+                heightPts = metrics[pageIndex].HeightPoints;
+            }
+        }
+        catch { }
+
+        Task.Run(() =>
+        {
+            PageLayout? layout;
+            try
+            {
+                var chars = engine.GetPageCharacters(pageIndex);
+                layout = TextGlideLayoutBuilder.Build(pageIndex, chars, widthPts, heightPts);
+            }
+            catch
+            {
+                layout = null;
+            }
+            try
+            {
+                Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+                {
+                    if (requestVersion != _documentVersion) return;
+                    _layoutPending.Remove(pageIndex);
+                    if (layout is not null)
+                        _layoutCache[pageIndex] = layout;
+                    if (_layoutCallbacks.TryGetValue(pageIndex, out var callbacks))
+                    {
+                        _layoutCallbacks.Remove(pageIndex);
+                        foreach (var cb in callbacks) cb(layout);
+                    }
+                    InvalidateVisual();
+                    if (_mouseInside && !_isPanning && !_spaceHeld) UpdateHoverState(_lastMousePosition);
+                });
+            }
+            catch { }
+        });
+    }
+
+    private async Task SelectAllAsync()
+    {
+        if (_engine is null || !_engine.IsOpen || _engine.PageCount == 0) return;
+        int version = _documentVersion;
+        int generation = ++_edgeGeneration;
+        int pageCount = _engine.PageCount;
+        DocCaret? first = null;
+        DocCaret? last = null;
+
+        for (int p = 0; p < pageCount; p++)
+        {
+            var layout = GetCachedLayout(p) ?? await LoadPageLayoutAsync(p);
+            if (version != _documentVersion || generation != _edgeGeneration) return;
+            if (layout is not null && layout.Runs.Length > 0)
+            {
+                first = TextGlideCaret.PageStartCaret(layout);
+                if (first is not null) break;
+            }
+        }
+        for (int p = pageCount - 1; p >= 0; p--)
+        {
+            var layout = GetCachedLayout(p) ?? await LoadPageLayoutAsync(p);
+            if (version != _documentVersion || generation != _edgeGeneration) return;
+            if (layout is not null && layout.Runs.Length > 0)
+            {
+                last = TextGlideCaret.PageEndCaret(layout);
+                if (last is not null) break;
+            }
+        }
+        if (version != _documentVersion || generation != _edgeGeneration) return;
+        if (first is null || last is null) return;
+        if (DocCaret.Compare(first.Value, last.Value) >= 0) return;
+
+        var selection = TextGlideSelectionBuilder.Build(
+            GetCachedLayout, pageCount, first.Value, last.Value, SelectionGranularity.Char, isDragging: false);
+        if (selection is null) return;
+        if (_selectionGesture is not null)
+        {
+            _selectionGesture = null;
+            if (IsMouseCaptured) ReleaseMouseCapture();
+            StopSelectionAutoScroll();
+        }
+        _collapsedCaret = last.Value;
+        CommitSelection(selection, emitComplete: true);
+    }
+
+    private async void ExtendToDocumentEdgeAsync(bool end)
+    {
+        try
+        {
+            if (_engine is null || !_engine.IsOpen || _engine.PageCount == 0) return;
+            int version = _documentVersion;
+            int pageCount = _engine.PageCount;
+            int edgeToken = ++_edgeGeneration;
+            for (int p = end ? pageCount - 1 : 0; end ? p >= 0 : p < pageCount; p += end ? -1 : 1)
+            {
+                var layout = GetCachedLayout(p);
+                if (layout is null)
+                {
+                    layout = await LoadPageLayoutAsync(p);
+                    if (version != _documentVersion || edgeToken != _edgeGeneration) return;
+                }
+                if (layout is null || layout.Runs.Length == 0) continue;
+                var caret = end ? TextGlideCaret.PageEndCaret(layout) : TextGlideCaret.PageStartCaret(layout);
+                if (caret is null) continue;
+                ExtendFocusTo(caret.Value, emitComplete: true);
+                return;
+            }
+        }
+        catch { }
+    }
+
+    private void ExtendFocusTo(DocCaret focus, bool emitComplete)
+    {
+        var anchor = _selection?.Anchor ?? _collapsedCaret;
+        if (anchor is null) return;
+        _collapsedCaret = focus;
+        if (DocCaret.Compare(anchor.Value, focus) == 0)
+        {
+            CommitSelection(null, emitComplete);
+        }
+        else
+        {
+            var next = TextGlideSelectionBuilder.Build(
+                GetCachedLayout, _engine?.PageCount ?? 0, anchor.Value, focus, SelectionGranularity.Char, isDragging: false);
+            CommitSelection(next, emitComplete);
+        }
+        RevealCaret(focus);
+    }
+
+    private void RevealCaret(DocCaret caret)
+    {
+        if (_engine is null || !_engine.IsOpen || _pageTops.Length == 0) return;
+        if (caret.Page < 0 || caret.Page >= _pageTops.Length) return;
+        var layout = GetCachedLayout(caret.Page);
+        if (layout is null) return;
+        var logical = TextGlideCaret.CaretRect(layout, caret);
+        if (logical is null) return;
+        var pageRect = GetPageScreenRect(caret.Page);
+        var box = ToScreenRect(pageRect, logical.Value);
+        const double margin = 24.0;
+        double dx = 0, dy = 0;
+        if (box.Left < margin) dx = box.Left - margin;
+        else if (box.Right > ActualWidth - margin) dx = box.Right - (ActualWidth - margin);
+        if (box.Top < margin) dy = box.Top - margin;
+        else if (box.Bottom > ActualHeight - margin) dy = box.Bottom - (ActualHeight - margin);
+        if (Math.Abs(dx) > 0.5 || Math.Abs(dy) > 0.5)
+            SetScrollPosition(_scrollX + dx, _scrollY + dy, immediate: true);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (!e.Handled) HandleSelectionKey(e);
+        base.OnKeyDown(e);
+    }
+
+    /// <summary>
+    /// Handles textglide selection keys: Escape clears, Ctrl/Cmd+A selects all, and
+    /// Shift+Arrow/Home/End extends from the focus with sticky-column line stepping.
+    /// Public so the window preview handler can route keys it would otherwise consume.
+    /// </summary>
+    public bool HandleSelectionKey(KeyEventArgs e)
+    {
+        if (e.Handled || _engine is null || !_engine.IsOpen) return false;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        var mods = Keyboard.Modifiers;
+        bool ctrl = (mods & ModifierKeys.Control) != 0;
+        bool shift = (mods & ModifierKeys.Shift) != 0;
+        bool alt = (mods & ModifierKeys.Alt) != 0;
+        bool meta = (mods & ModifierKeys.Windows) != 0;
+
+        if (key == Key.Escape)
+        {
+            if (_selectionGesture is not null || _selection is not null || _collapsedCaret is not null)
+            {
+                ClearSelection();
+                e.Handled = true;
+                return true;
+            }
+            return false;
+        }
+
+        if ((ctrl || meta) && key == Key.A)
+        {
+            SelectAll();
+            e.Handled = true;
+            return true;
+        }
+
+        if (!shift) return false;
+        if (key is not (Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End)) return false;
+
+        var focus = _selection?.Focus ?? _collapsedCaret;
+        if (focus is null) return false;
+
+        var result = TextGlideKeyboard.ResolveExtendKey(
+            key, alt, ctrl, meta, focus.Value, _selectionGoalX,
+            GetCachedLayout, _engine.PageCount, isMac: false);
+        if (result.Kind == ExtendKeyKind.None) return false;
+
+        if (result.Kind == ExtendKeyKind.DocumentEdge)
+        {
+            ExtendToDocumentEdgeAsync(result.EdgeIsEnd);
+            e.Handled = true;
+            return true;
+        }
+
+        if (DocCaret.Compare(result.Focus, focus.Value) != 0)
+            ExtendFocusTo(result.Focus, emitComplete: true);
+        _selectionGoalX = result.GoalX;
+        e.Handled = true;
+        return true;
+    }
+
+    private (DocCaret Anchor, DocCaret Focus) ApplyGranularity(SelectionGesture g, DocCaret rawFocus)
+    {
+        if (g.Anchor is not DocCaret anchor) return (rawFocus, rawFocus);
+        if (g.Granularity == SelectionGranularity.Char || g.AnchorRange is null)
+            return (anchor, rawFocus);
+        var focusLayout = GetCachedLayout(rawFocus.Page);
+        if (focusLayout is null) return (anchor, rawFocus);
+
+        var focusExpanded = g.Granularity switch
+        {
+            SelectionGranularity.Word => TextGlideCaret.ExpandCaretToWord(focusLayout, rawFocus),
+            SelectionGranularity.Line => TextGlideCaret.ExpandCaretToLine(focusLayout, rawFocus),
+            _ => TextGlideCaret.ExpandCaretToParagraph(focusLayout, rawFocus),
+        };
+        if (DocCaret.Compare(focusExpanded.Start, g.AnchorRange.Value.Start) < 0)
+            return (g.AnchorRange.Value.End, focusExpanded.Start);
+        return (g.AnchorRange.Value.Start, focusExpanded.End);
+    }
+
+    private void FinishSelectionGesture(bool emitComplete)
+    {
+        StopSelectionAutoScroll();
+        var gesture = _selectionGesture;
+        if (gesture is null) return;
+        _selectionGesture = null;
+        if (IsMouseCaptured) ReleaseMouseCapture();
+        _lastGestureDragged = gesture.Moved;
+
+        if (gesture.Anchor is null || gesture.Focus is null ||
+            DocCaret.Compare(gesture.Anchor.Value, gesture.Focus.Value) == 0)
+        {
+            _collapsedCaret = gesture.Anchor;
+            if (gesture.Granularity == SelectionGranularity.Char && !gesture.Shift)
+                CommitSelection(null, emitComplete);
+            return;
+        }
+
+        var (anchor, focus) = gesture.Moved && gesture.RawFocus is DocCaret rawFocus
+            ? ApplyGranularity(gesture, rawFocus)
+            : (gesture.Anchor.Value, gesture.Focus.Value);
+        var finalized = _engine is not null
+            ? TextGlideSelectionBuilder.Build(
+                GetCachedLayout, _engine.PageCount, anchor, focus, gesture.Granularity, isDragging: false)
+            : null;
+        CommitSelection(finalized, emitComplete);
+    }
+
+    private void UpdateSelectionGestureFrame(bool allowAutoscroll)
+    {
+        var gesture = _selectionGesture;
+        if (gesture is null) return;
+
+        if (allowAutoscroll && gesture.Moved)
+        {
+            double dtMs = 16.667;
+            long nowTicks = Stopwatch.GetTimestamp();
+            if (_selectionAutoScrollLastTicks > 0)
+            {
+                dtMs = Math.Clamp(
+                    (nowTicks - _selectionAutoScrollLastTicks) * 1000.0 / Stopwatch.Frequency, 0.0, 100.0);
+            }
+            _selectionAutoScrollLastTicks = nowTicks;
+            StepEdgeAutoscroll(gesture.Client, dtMs);
+        }
+
+        if (gesture.PendingMargin && gesture.Moved && gesture.Anchor is null)
+        {
+            var startHit = ResolveClientTextPoint(gesture.StartPoint, gesture.PreferredBlockByPage, gesture.PreviousLineByPage);
+            if (startHit is ClientTextHit sh)
+            {
+                gesture.Anchor = sh.Caret;
+                gesture.PreferredBlockByPage[sh.Page] = sh.BlockId;
+                gesture.PreviousLineByPage[sh.Page] = sh.LineId;
+                gesture.PendingMargin = false;
+            }
+        }
+
+        if (gesture.Anchor is null) return;
+        if (_engine is null || !_engine.IsOpen) return;
+
+        var hit = ResolveClientTextPoint(gesture.Client, gesture.PreferredBlockByPage, gesture.PreviousLineByPage);
+        if (hit is not ClientTextHit currentHit) return;
+        gesture.PreferredBlockByPage[currentHit.Page] = currentHit.BlockId;
+        gesture.PreviousLineByPage[currentHit.Page] = currentHit.LineId;
+        gesture.RawFocus = currentHit.Caret;
+        var (anchor, focus) = ApplyGranularity(gesture, currentHit.Caret);
+        gesture.Focus = focus;
+        var next = TextGlideSelectionBuilder.Build(
+            GetCachedLayout, _engine.PageCount, anchor, focus, gesture.Granularity, isDragging: true);
+        CommitSelection(next, emitComplete: false);
+    }
+
+    private void StartSelectionAutoScroll()
+    {
+        _selectionAutoScrollLastTicks = Stopwatch.GetTimestamp();
+        _selectionAutoScrollRemainderX = 0;
+        _selectionAutoScrollRemainderY = 0;
+        if (!_selectionAutoScrollTimer.IsEnabled) _selectionAutoScrollTimer.Start();
+    }
+
+    private void StopSelectionAutoScroll() => _selectionAutoScrollTimer.Stop();
+
+    private void OnSelectionAutoScrollTick()
+    {
+        if (_selectionGesture is not { Moved: true })
+        {
+            StopSelectionAutoScroll();
+            return;
+        }
+        UpdateSelectionGestureFrame(allowAutoscroll: true);
+    }
+
+    private bool StepEdgeAutoscroll(Point client, double dtMs)
+    {
+        const double edgeZone = 20.0;
+        double bottom = ActualHeight;
+        double right = ActualWidth;
+        double timeFactor = Math.Max(0.4, Math.Min(2.5, dtMs / 16.667));
+
+        static double Accel(double overshoot, double timeFactor)
+        {
+            if (overshoot <= 0) return 0;
+            double t = Math.Min(overshoot / 120.0, 1.6);
+            return Math.Min(28.0, 22.0 * t * t + 1.2 * t) * timeFactor;
+        }
+
+        double vy = client.Y < edgeZone
+            ? -Accel(edgeZone - client.Y, timeFactor)
+            : client.Y > bottom - edgeZone
+                ? Accel(client.Y - (bottom - edgeZone), timeFactor)
+                : 0;
+        double vx = client.X < edgeZone
+            ? -Accel(edgeZone - client.X, timeFactor)
+            : client.X > right - edgeZone
+                ? Accel(client.X - (right - edgeZone), timeFactor)
+                : 0;
+        if (vy == 0 && vx == 0) return false;
+
+        double newX = _scrollX;
+        double newY = _scrollY;
+        if (vy != 0)
+        {
+            double wanted =
+                (Math.Sign(_selectionAutoScrollRemainderY) == -Math.Sign(vy) &&
+                 Math.Abs(_selectionAutoScrollRemainderY) >= 1.0
+                    ? 0.0
+                    : _selectionAutoScrollRemainderY) + vy;
+            double target = Math.Clamp(newY + wanted, 0, MaxScrollY);
+            double applied = target - newY;
+            if (Math.Abs(applied) < 1e-3 && Math.Abs(wanted) >= 2.0)
+                _selectionAutoScrollRemainderY = 0;
+            else
+            {
+                _selectionAutoScrollRemainderY = wanted - applied;
+                newY = target;
+            }
+        }
+        if (vx != 0)
+        {
+            double wanted =
+                (Math.Sign(_selectionAutoScrollRemainderX) == -Math.Sign(vx) &&
+                 Math.Abs(_selectionAutoScrollRemainderX) >= 1.0
+                    ? 0.0
+                    : _selectionAutoScrollRemainderX) + vx;
+            double target = Math.Clamp(newX + wanted, 0, MaxScrollX);
+            double applied = target - newX;
+            if (Math.Abs(applied) < 1e-3 && Math.Abs(wanted) >= 2.0)
+                _selectionAutoScrollRemainderX = 0;
+            else
+            {
+                _selectionAutoScrollRemainderX = wanted - applied;
+                newX = target;
+            }
+        }
+        if (Math.Abs(newX - _scrollX) < 1e-3 && Math.Abs(newY - _scrollY) < 1e-3)
+            return false;
+        SetScrollPosition(newX, newY, immediate: true);
+        return true;
+    }
+
+    private ClientTextHit? ResolveClientTextPoint(
+        Point client,
+        Dictionary<int, int>? preferredBlockByPage = null,
+        Dictionary<int, int>? previousLineByPage = null)
+    {
+        if (_engine is null || !_engine.IsOpen || _pageTops.Length == 0) return null;
+        var (first, last) = GetVisiblePageRange();
+
+        for (int p = first; p <= last; p++)
+        {
+            if (p < 0 || p >= _pageTops.Length) continue;
+            var pr = GetPageScreenRect(p);
+            if (client.Y < pr.Top || client.Y > pr.Bottom) continue;
+            if (!_layoutCache.ContainsKey(p))
+            {
+                RequestPageLayout(p);
+                return null;
+            }
+        }
+
+        var candidates = new List<(int Page, Rect Rect, PageLayout Layout)>();
+        for (int p = first; p <= last; p++)
+        {
+            if (p < 0 || p >= _pageTops.Length) continue;
+            if (!_layoutCache.TryGetValue(p, out var cachedLayout) || cachedLayout.Runs.Length == 0) continue;
+            var pageRect = GetPageScreenRect(p);
+            if (pageRect.Width <= 0 || pageRect.Height <= 0) continue;
+            candidates.Add((p, pageRect, cachedLayout));
+        }
+        if (candidates.Count == 0) return null;
+        candidates.Sort((a, b) => a.Rect.Top.CompareTo(b.Rect.Top));
+
+        int chosenIndex = -1;
+        bool clampedStart = false;
+        bool clampedEnd = false;
+        double gapDistance = 0;
+
+        double bestDx = double.PositiveInfinity;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var c = candidates[i];
+            if (client.Y < c.Rect.Top || client.Y > c.Rect.Bottom) continue;
+            double dx = Math.Max(Math.Max(c.Rect.Left - client.X, client.X - c.Rect.Right), 0);
+            if (dx < bestDx)
+            {
+                bestDx = dx;
+                chosenIndex = i;
+            }
+        }
+
+        if (chosenIndex < 0)
+        {
+            if (client.Y < candidates[0].Rect.Top)
+            {
+                chosenIndex = 0;
+                clampedStart = true;
+                gapDistance = Math.Max(0, candidates[0].Rect.Top - client.Y);
+            }
+            else if (client.Y > candidates[^1].Rect.Bottom)
+            {
+                chosenIndex = candidates.Count - 1;
+                clampedEnd = true;
+                gapDistance = Math.Max(0, client.Y - candidates[^1].Rect.Bottom);
+            }
+            else
+            {
+                for (int i = 0; i < candidates.Count - 1; i++)
+                {
+                    var above = candidates[i];
+                    var below = candidates[i + 1];
+                    if (client.Y > above.Rect.Bottom && client.Y < below.Rect.Top)
+                    {
+                        double mid = (above.Rect.Bottom + below.Rect.Top) * 0.5;
+                        if (client.Y <= mid)
+                        {
+                            chosenIndex = i;
+                            clampedEnd = true;
+                            gapDistance = Math.Max(0, client.Y - above.Rect.Bottom);
+                        }
+                        else
+                        {
+                            chosenIndex = i + 1;
+                            clampedStart = true;
+                            gapDistance = Math.Max(0, below.Rect.Top - client.Y);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if (chosenIndex < 0) return null;
+
+        var (page, rect, layout) = candidates[chosenIndex];
+        int rot = ((_rotationDegrees % 360) + 360) % 360;
+        bool rotatedAxes = rot is 90 or 270;
+        double logicalWidth = rotatedAxes ? rect.Height : rect.Width;
+        double logicalHeight = rotatedAxes ? rect.Width : rect.Height;
+
+        if (clampedStart || clampedEnd)
+        {
+            var edgeCaret = clampedStart
+                ? TextGlideCaret.PageStartCaret(layout)
+                : TextGlideCaret.PageEndCaret(layout);
+            if (edgeCaret is null) return null;
+            var edgeRun = layout.Runs[edgeCaret.Value.RunIndex];
+            double edgeEmPx = (edgeRun.Vertical ? edgeRun.Rect.Width : edgeRun.Rect.Height) * logicalHeight;
+            return new ClientTextHit(edgeCaret.Value, page, gapDistance, edgeEmPx, false, edgeRun.BlockId, edgeRun.LineId);
+        }
+
+        Point local = new(
+            (client.X - rect.Left) / rect.Width,
+            (client.Y - rect.Top) / rect.Height);
+        Point logical = TextGlideGeometry.UnrotatePoint(local, rot);
+
+        int? preferredBlock = preferredBlockByPage is not null && preferredBlockByPage.TryGetValue(page, out int pb) ? pb : null;
+        int? previousLine = previousLineByPage is not null && previousLineByPage.TryGetValue(page, out int pl) ? pl : null;
+        var resolved = TextGlideCaret.ResolveCaretOnPage(layout, logical, preferredBlock, previousLine);
+        if (resolved is null) return null;
+
+        var resolvedRun = layout.Runs[resolved.Caret.RunIndex];
+        double dxPx = resolved.Dx * logicalWidth;
+        double dyPx = resolved.Dy * logicalHeight;
+        double distancePx = Math.Sqrt(dxPx * dxPx + dyPx * dyPx);
+        double emPx = resolved.Em * (resolved.Vertical ? logicalWidth : logicalHeight);
+        return new ClientTextHit(
+            resolved.Caret, page, distancePx, emPx, resolved.DirectHit, resolved.BlockId, resolvedRun.LineId);
+    }
+
+    private bool IsPointOverPendingLayout(Point pt)
+    {
+        if (_engine is null || !_engine.IsOpen || _pageTops.Length == 0) return false;
+        var (first, last) = GetVisiblePageRange();
+        for (int p = first; p <= last; p++)
+        {
+            if (p < 0 || p >= _pageTops.Length) continue;
+            var r = GetPageScreenRect(p);
+            if (pt.Y < r.Top || pt.Y > r.Bottom) continue;
+            if (!_layoutCache.ContainsKey(p))
+            {
+                RequestPageLayout(p);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool IsPointNearSelectableText(Point pt)
+    {
+        var hit = ResolveClientTextPoint(pt);
+        if (hit is ClientTextHit h)
+        {
+            double threshold = Math.Max(14.0, h.EmPx * 1.15);
+            return h.DirectHit || h.DistancePx <= threshold;
+        }
+        return TryHitTestChar(pt, out _, out _);
     }
 
     private Rect GetPageScreenRect(int pageIndex)
@@ -1559,16 +2441,27 @@ public sealed class PdfCanvasControl : FrameworkElement
 
     private void DrawSelectionForPage(DrawingContext dc, int pageIndex, Rect pageRect)
     {
-        if (!HasSelection || pageIndex != _selPage || _engine is null) return;
-        if (!_engine.TryGetCachedPageCharacters(pageIndex, out var chars) || chars.Count == 0) return;
+        var selection = _selection;
+        if (selection is null || _engine is null) return;
 
-        int start = Math.Clamp(Math.Min(_selAnchor, _selActive), 0, chars.Count - 1);
-        int end = Math.Clamp(Math.Max(_selAnchor, _selActive), 0, chars.Count - 1);
-
-        // One uniform, gap-free highlight band per visual line.
-        foreach (var line in BuildTextLines(chars, start, end))
+        PageSelectionSlice? slice = null;
+        var pages = selection.Pages;
+        for (int i = 0; i < pages.Count; i++)
         {
-            dc.DrawRectangle(SelectionBrush, null, ToScreenRect(pageRect, line.Bounds));
+            if (pages[i].Page == pageIndex)
+            {
+                slice = pages[i];
+                break;
+            }
+        }
+        if (slice is null) return;
+
+        var rects = slice.Rects;
+        for (int i = 0; i < rects.Count; i++)
+        {
+            var rect = rects[i];
+            if (!TextGlideGeometry.IsValidRect(rect)) continue;
+            dc.DrawRectangle(SelectionBrush, null, ToScreenRect(pageRect, rect));
         }
     }
 
@@ -1656,7 +2549,7 @@ public sealed class PdfCanvasControl : FrameworkElement
         var (first, last) = GetVisiblePageRange();
         for (int p = first; p <= last; p++)
         {
-            if (!_engine.TryGetCachedPageCharacters(p, out _)) RequestPageCharacters(p);
+            if (!_layoutCache.ContainsKey(p)) RequestPageLayout(p);
             if (!_engine.TryGetCachedInternalPageLinks(p, out _)) RequestPageLinks(p);
         }
     }

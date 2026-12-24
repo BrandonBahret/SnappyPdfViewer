@@ -5189,6 +5189,11 @@ public partial class MainWindow : Window
                 ToggleFullscreen();
                 e.Handled = true;
             }
+            else if (!focusedInTextBox && !_isMarkdownOpen && PdfCanvas.HasSelection)
+            {
+                PdfCanvas.ClearSelection();
+                e.Handled = true;
+            }
             return;
         }
 
@@ -5233,7 +5238,7 @@ public partial class MainWindow : Window
                 case Key.A:
                     if (!focusedInTextBox && !_isMarkdownOpen)
                     {
-                        PdfCanvas.SelectAllOnCurrentPage();
+                        PdfCanvas.SelectAll();
                         e.Handled = true;
                     }
                     return;
@@ -5291,6 +5296,17 @@ public partial class MainWindow : Window
         }
 
         if (typingInBox) return;
+
+        // Shift+Arrow/Home/End extends the textglide selection from the focus caret with sticky
+        // column movement across lines and pages. Only route when the PDF canvas owns the keyboard
+        // or already has a selection so side panels keep their own Shift+arrow behavior.
+        if (!_isMarkdownOpen &&
+            (mods & ModifierKeys.Shift) != 0 &&
+            e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End &&
+            (PdfCanvas.IsKeyboardFocused || PdfCanvas.IsKeyboardFocusWithin || ReferenceEquals(Keyboard.FocusedElement, this)))
+        {
+            if (PdfCanvas.HandleSelectionKey(e)) return;
+        }
 
         double keyStep = _recentFiles.State.Reader?.KeyboardStepPx ?? 96;
         switch (e.Key)
