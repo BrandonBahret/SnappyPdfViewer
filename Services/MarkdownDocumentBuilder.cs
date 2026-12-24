@@ -1,9 +1,14 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Markdig;
 using Markdig.Extensions.Tables;
 using Markdig.Extensions.TaskLists;
@@ -28,7 +33,8 @@ namespace SnappyPdfViewer.Services;
 public sealed record MarkdownRenderResult(
     FlowDocument Document,
     List<OutlineEntry> Outline,
-    Dictionary<string, WpfBlock> Anchors);
+    Dictionary<string, WpfBlock> Anchors,
+    List<Image> Images);
 
 /// <summary>
 /// Converts CommonMark / GFM Markdown into a crisp, native WPF FlowDocument using Markdig,
@@ -40,10 +46,48 @@ public static class MarkdownDocumentBuilder
         .UseAdvancedExtensions()
         .Build();
 
+    private static readonly Regex HtmlImgRegex = new(
+        @"<img\b[^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static readonly Regex HtmlBreakRegex = new(
+        @"^<\s*br\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HtmlAttrRegex = new(
+        "([a-zA-Z_:][-a-zA-Z0-9_:.]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))",
+        RegexOptions.Compiled);
+
+    private static readonly Regex HtmlTokenRegex = new(
+        @"<img\b[^>]*>|</?(?:p|div|tr|td|th|table|thead|tbody|tfoot|li|ul|ol|h[1-6]|br|section|article|header|footer|blockquote|figure|figcaption|hr)\b[^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static readonly Regex HtmlIgnoredBlockRegex = new(
+        @"<(script|style)\b[^>]*>.*?</\1\s*>",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static readonly Regex HtmlTagRegex = new(
+        @"<[^>]*>",
+        RegexOptions.Compiled);
+
+    private static readonly Regex WhitespaceRegex = new(
+        @"\s+",
+        RegexOptions.Compiled);
+
+    private sealed record MarkdownImageSpec(
+        string Url,
+        string Alt,
+        string Title,
+        double? FixedWidth,
+        double? WidthFraction);
+
+    private sealed record ImageSizing(double? FixedWidth, double? WidthFraction);
+
     public static MarkdownRenderResult Build(
         string markdownText,
         MarkdownTheme theme,
-        MarkdownSettings settings)
+        MarkdownSettings settings,
+        string? baseDirectory = null)
     {
         double baseFontSize = Math.Clamp(settings.FontSize, 11, 26);
         double maxWidth = Math.Clamp(settings.MaxContentWidth, 560, 1400);
@@ -96,7 +140,9 @@ public static class MarkdownDocumentBuilder
             QuoteTextBrush = quoteTextBrush,
             BorderBrush = borderBrush,
             TableHeaderBgBrush = thBgBrush,
-            TableAltRowBgBrush = altRowBgBrush
+            TableAltRowBgBrush = altRowBgBrush,
+            BaseDirectory = baseDirectory,
+            MaxImageWidth = maxWidth
         };
 
         var parsed = Markdown.Parse(markdownText ?? string.Empty, Pipeline);
@@ -107,7 +153,16 @@ public static class MarkdownDocumentBuilder
                 doc.Blocks.Add(wpfBlock);
         }
 
-        return new MarkdownRenderResult(doc, ctx.Outline, ctx.Anchors);
+        return new MarkdownRenderResult(doc, ctx.Outline, ctx.Anchors, ctx.Images);
+    }
+
+    /// <summary>
+    /// Re-fits responsive images (auto width and percentage widths) to the current column width.
+    /// </summary>
+    public static void UpdateImageSizing(IEnumerable<Image> images, double availableWidth)
+    {
+        foreach (var image in images)
+            ApplyImageSizing(image, availableWidth);
     }
 
     private static WpfBlock? ConvertBlock(MdBlock block, RenderContext ctx)
@@ -143,8 +198,8 @@ public static class MarkdownDocumentBuilder
                     Margin = new Thickness(0, 18, 0, 18)
                 });
 
-            case HtmlBlock:
-                return null;
+            case HtmlBlock html:
+                return ConvertHtmlBlock(html, ctx);
 
             default:
                 return null;
@@ -207,8 +262,18 @@ public static class MarkdownDocumentBuilder
         return para;
     }
 
-    private static Paragraph ConvertParagraph(ParagraphBlock paragraph, RenderContext ctx, bool compact = false)
+    private static WpfBlock ConvertParagraph(ParagraphBlock paragraph, RenderContext ctx, bool compact = false)
     {
+        if (TryGetStandaloneImage(paragraph, out var imageLink))
+        {
+            var element = CreateImageElement(CreateMarkdownImageSpec(imageLink), ctx);
+            element.HorizontalAlignment = HorizontalAlignment.Center;
+            return new BlockUIContainer(element)
+            {
+                Margin = compact ? new Thickness(0, 4, 0, 6) : new Thickness(0, 8, 0, 14)
+            };
+        }
+
         var para = new Paragraph
         {
             Margin = compact ? new Thickness(0, 0, 0, 4) : new Thickness(0, 0, 0, 10),
@@ -363,10 +428,13 @@ public static class MarkdownDocumentBuilder
                 {
                     if (child is ParagraphBlock pb)
                     {
-                        var p = ConvertParagraph(pb, ctx, compact: true);
-                        p.Margin = new Thickness(0);
-                        if (mdRow.IsHeader) p.FontWeight = FontWeights.SemiBold;
-                        wpfCell.Blocks.Add(p);
+                        var converted = ConvertParagraph(pb, ctx, compact: true);
+                        if (converted is Paragraph p)
+                        {
+                            p.Margin = new Thickness(0);
+                            if (mdRow.IsHeader) p.FontWeight = FontWeights.SemiBold;
+                        }
+                        wpfCell.Blocks.Add(converted);
                     }
                     else
                     {
@@ -433,11 +501,10 @@ public static class MarkdownDocumentBuilder
                 case LinkInline link:
                     if (link.IsImage)
                     {
-                        string alt = ExtractPlainText(link).Trim();
-                        target.Add(new Run(string.IsNullOrEmpty(alt) ? "[Image]" : $"[Image: {alt}]")
+                        var imageElement = CreateImageElement(CreateMarkdownImageSpec(link), ctx);
+                        target.Add(new InlineUIContainer(imageElement)
                         {
-                            Foreground = ctx.MutedBrush,
-                            FontStyle = FontStyles.Italic
+                            BaselineAlignment = BaselineAlignment.Bottom
                         });
                     }
                     else
@@ -493,6 +560,25 @@ public static class MarkdownDocumentBuilder
                         target.Add(new Run(" "));
                     break;
 
+                case HtmlInline html:
+                    string tag = html.Tag ?? string.Empty;
+                    if (HtmlImgRegex.IsMatch(tag))
+                    {
+                        var spec = ParseHtmlImage(tag);
+                        if (spec is not null)
+                        {
+                            target.Add(new InlineUIContainer(CreateImageElement(spec, ctx))
+                            {
+                                BaselineAlignment = BaselineAlignment.Bottom
+                            });
+                        }
+                    }
+                    else if (HtmlBreakRegex.IsMatch(tag))
+                    {
+                        target.Add(new LineBreak());
+                    }
+                    break;
+
                 case ContainerInline nested:
                     AppendInlines(target, nested, ctx);
                     break;
@@ -520,6 +606,257 @@ public static class MarkdownDocumentBuilder
             }
         }
         return sb.ToString();
+    }
+
+    private static WpfBlock? ConvertHtmlBlock(HtmlBlock html, RenderContext ctx)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < html.Lines.Count; i++)
+        {
+            if (i > 0) sb.Append('\n');
+            sb.Append(html.Lines.Lines[i].Slice.ToString());
+        }
+
+        string raw = sb.ToString();
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+
+        raw = HtmlIgnoredBlockRegex.Replace(raw, string.Empty);
+        var section = new Section();
+        var pendingText = new StringBuilder();
+
+        void FlushText()
+        {
+            if (pendingText.Length == 0) return;
+            string plain = StripHtmlTags(pendingText.ToString());
+            pendingText.Clear();
+            if (string.IsNullOrWhiteSpace(plain)) return;
+            section.Blocks.Add(new Paragraph(new Run(plain))
+            {
+                Margin = new Thickness(0, 2, 0, 10),
+                LineHeight = Math.Round(ctx.BaseFontSize * ctx.LineMult, 1)
+            });
+        }
+
+        int last = 0;
+        foreach (Match match in HtmlTokenRegex.Matches(raw))
+        {
+            if (match.Index > last)
+                pendingText.Append(raw, last, match.Index - last);
+
+            string token = match.Value;
+            if (HtmlImgRegex.IsMatch(token))
+            {
+                FlushText();
+                var spec = ParseHtmlImage(token);
+                if (spec is not null)
+                {
+                    var element = CreateImageElement(spec, ctx);
+                    element.HorizontalAlignment = HorizontalAlignment.Center;
+                    section.Blocks.Add(new BlockUIContainer(element)
+                    {
+                        Margin = new Thickness(0, 8, 0, 12)
+                    });
+                }
+            }
+            else
+            {
+                FlushText();
+            }
+
+            last = match.Index + match.Length;
+        }
+
+        if (last < raw.Length)
+            pendingText.Append(raw, last, raw.Length - last);
+        FlushText();
+
+        return section.Blocks.Count == 0 ? null : section;
+    }
+
+    private static string StripHtmlTags(string html)
+    {
+        string text = HtmlTagRegex.Replace(html, " ");
+        text = WebUtility.HtmlDecode(text);
+        return WhitespaceRegex.Replace(text, " ").Trim();
+    }
+
+    private static MarkdownImageSpec? ParseHtmlImage(string tag)
+    {
+        var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match match in HtmlAttrRegex.Matches(tag))
+        {
+            string name = match.Groups[1].Value;
+            string value = match.Groups[2].Success
+                ? match.Groups[2].Value
+                : match.Groups[3].Success ? match.Groups[3].Value : match.Groups[4].Value;
+            attrs[name] = WebUtility.HtmlDecode(value);
+        }
+
+        if (!attrs.TryGetValue("src", out var src) || string.IsNullOrWhiteSpace(src))
+            return null;
+
+        string alt = attrs.TryGetValue("alt", out var altValue) ? altValue : string.Empty;
+        string title = attrs.TryGetValue("title", out var titleValue) ? titleValue : string.Empty;
+
+        double? fixedWidth = null;
+        double? widthFraction = null;
+        if (attrs.TryGetValue("width", out var widthValue) && !string.IsNullOrWhiteSpace(widthValue))
+        {
+            widthValue = widthValue.Trim();
+            if (widthValue.EndsWith("%", StringComparison.Ordinal))
+            {
+                if (double.TryParse(widthValue[..^1].Trim(), NumberStyles.Float,
+                        CultureInfo.InvariantCulture, out double pct) && pct > 0)
+                {
+                    widthFraction = Math.Clamp(pct / 100.0, 0.05, 1.0);
+                }
+            }
+            else if (double.TryParse(widthValue, NumberStyles.Float,
+                         CultureInfo.InvariantCulture, out double px) && px > 0)
+            {
+                fixedWidth = px;
+            }
+        }
+
+        return new MarkdownImageSpec(src.Trim(), alt.Trim(), title.Trim(), fixedWidth, widthFraction);
+    }
+
+    private static MarkdownImageSpec CreateMarkdownImageSpec(LinkInline link)
+        => new(
+            link.Url?.Trim() ?? string.Empty,
+            ExtractPlainText(link).Trim(),
+            link.Title?.Trim() ?? string.Empty,
+            null,
+            null);
+
+    private static bool TryGetStandaloneImage(ParagraphBlock paragraph, out LinkInline imageLink)
+    {
+        imageLink = null!;
+        if (paragraph.Inline is null) return false;
+
+        LinkInline? found = null;
+        foreach (var inline in paragraph.Inline)
+        {
+            switch (inline)
+            {
+                case LinkInline { IsImage: true } link:
+                    if (found is not null) return false;
+                    found = link;
+                    break;
+                case LiteralInline lit when string.IsNullOrWhiteSpace(lit.Content.ToString()):
+                    break;
+                case LineBreakInline:
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        if (found is null) return false;
+        imageLink = found;
+        return true;
+    }
+
+    private static FrameworkElement CreateImageElement(MarkdownImageSpec spec, RenderContext ctx)
+    {
+        string alt = string.IsNullOrWhiteSpace(spec.Alt) ? "Image" : spec.Alt;
+
+        var fallback = new TextBlock
+        {
+            Text = $"[Image: {alt}]",
+            Foreground = ctx.MutedBrush,
+            FontStyle = FontStyles.Italic,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        var image = new Image
+        {
+            Visibility = Visibility.Collapsed,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Tag = new ImageSizing(spec.FixedWidth, spec.WidthFraction)
+        };
+        if (!string.IsNullOrWhiteSpace(spec.Title)) image.ToolTip = spec.Title;
+        else if (!string.IsNullOrWhiteSpace(spec.Alt)) image.ToolTip = spec.Alt;
+
+        ctx.Images.Add(image);
+        ApplyImageSizing(image, ctx.MaxImageWidth);
+
+        var host = new Grid();
+        host.Children.Add(fallback);
+        host.Children.Add(image);
+
+        void ApplyResult(BitmapSource? source)
+        {
+            if (source is null) return;
+            image.Source = source;
+            image.Visibility = Visibility.Visible;
+            fallback.Visibility = Visibility.Collapsed;
+        }
+
+        if (string.IsNullOrWhiteSpace(spec.Url))
+            return host;
+
+        Task<BitmapSource?> task;
+        try
+        {
+            task = MarkdownImageLoader.LoadAsync(spec.Url, ctx.BaseDirectory);
+        }
+        catch
+        {
+            return host;
+        }
+
+        if (task.IsCompleted)
+        {
+            if (task.Status == TaskStatus.RanToCompletion)
+                ApplyResult(task.Result);
+        }
+        else
+        {
+            task.ContinueWith(t =>
+            {
+                if (t.Status != TaskStatus.RanToCompletion || t.Result is null) return;
+                var source = t.Result;
+                try
+                {
+                    image.Dispatcher.BeginInvoke(new Action(() => ApplyResult(source)));
+                }
+                catch
+                {
+                    // The window may have closed while the image was downloading.
+                }
+            }, TaskScheduler.Default);
+        }
+
+        return host;
+    }
+
+    private static void ApplyImageSizing(Image image, double availableWidth)
+    {
+        if (image.Tag is not ImageSizing sizing) return;
+        availableWidth = Math.Max(120, availableWidth);
+
+        if (sizing.WidthFraction is double fraction)
+        {
+            image.MaxWidth = availableWidth;
+            image.Width = Math.Max(24, Math.Round(availableWidth * Math.Clamp(fraction, 0.05, 1.0)));
+            image.Stretch = Stretch.Uniform;
+            image.StretchDirection = StretchDirection.Both;
+        }
+        else if (sizing.FixedWidth is double fixedWidth)
+        {
+            image.MaxWidth = availableWidth;
+            image.Width = Math.Min(fixedWidth, availableWidth);
+            image.Stretch = Stretch.Uniform;
+            image.StretchDirection = StretchDirection.Both;
+        }
+        else
+        {
+            image.MaxWidth = availableWidth;
+            image.Width = double.NaN;
+            image.Stretch = Stretch.Uniform;
+            image.StretchDirection = StretchDirection.DownOnly;
+        }
     }
 
     private static void TryOpenExternalUrl(string url)
@@ -572,7 +909,10 @@ public static class MarkdownDocumentBuilder
         public required Brush BorderBrush { get; init; }
         public required Brush TableHeaderBgBrush { get; init; }
         public required Brush TableAltRowBgBrush { get; init; }
+        public string? BaseDirectory { get; init; }
+        public double MaxImageWidth { get; init; }
         public List<OutlineEntry> Outline { get; } = new();
         public Dictionary<string, WpfBlock> Anchors { get; } = new();
+        public List<Image> Images { get; } = new();
     }
 }

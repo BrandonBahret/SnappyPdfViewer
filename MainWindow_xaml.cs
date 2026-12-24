@@ -65,6 +65,7 @@ public partial class MainWindow : Window
     private string? _currentMarkdownPath;
     private string _currentMarkdownText = string.Empty;
     private Dictionary<string, Block> _markdownAnchors = new();
+    private List<Image> _markdownImages = new();
     private List<TextRange> _mdSearchHits = new();
     private string _lastDarkMdThemeId = "builtin:slate-dark";
     private string _mdActiveThemeName = "Slate Dark";
@@ -611,8 +612,10 @@ public partial class MainWindow : Window
         DarkReadingToggle.IsChecked = theme.IsDark;
         MarkdownContainer.Background = new SolidColorBrush(theme.Background);
 
-        var result = MarkdownDocumentBuilder.Build(_currentMarkdownText, theme, effectiveSettings);
+        string? baseDirectory = _currentMarkdownPath is null ? null : Path.GetDirectoryName(_currentMarkdownPath);
+        var result = MarkdownDocumentBuilder.Build(_currentMarkdownText, theme, effectiveSettings, baseDirectory);
         _markdownAnchors = result.Anchors;
+        _markdownImages = result.Images;
         MarkdownViewer.Document = result.Document;
         ApplyMarkdownLayoutPadding();
 
@@ -831,6 +834,7 @@ public partial class MainWindow : Window
             _isMarkdownOpen = false;
             _currentMarkdownPath = null;
             _markdownAnchors.Clear();
+            _markdownImages.Clear();
             _mdSearchHits.Clear();
 
             MarkdownContainer.Visibility = Visibility.Collapsed;
@@ -2927,6 +2931,7 @@ public partial class MainWindow : Window
         if (_mdFitWidthActive)
         {
             doc.PagePadding = new Thickness(minSide, 34, minSide, 56);
+            MarkdownDocumentBuilder.UpdateImageSizing(_markdownImages, viewportW - minSide * 2);
             return;
         }
 
@@ -2941,6 +2946,10 @@ public partial class MainWindow : Window
         {
             doc.PagePadding = new Thickness(minSide, 34, Math.Max(minSide, extra), 56);
         }
+
+        MarkdownDocumentBuilder.UpdateImageSizing(
+            _markdownImages,
+            viewportW - doc.PagePadding.Left - doc.PagePadding.Right);
     }
 
     private void MarkdownViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
